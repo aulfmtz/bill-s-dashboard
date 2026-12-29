@@ -295,7 +295,7 @@ export default function ProfilPage() {
 
                 <div className="flex-1 space-y-2.5">
                   <p className="text-xs font-medium text-[var(--ink-muted)]">
-                    Foto Profil (bisa atur zoom &amp; posisi kanan-kiri)
+                    Foto Profil
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="luxe-btn-ghost text-xs py-1.5 px-3.5 cursor-pointer">
@@ -411,8 +411,8 @@ export default function ProfilPage() {
                       onClick={() => setAccentColor(hex)}
                       aria-label={`Pilih warna ${hex}`}
                       className={`h-7 w-7 rounded-full transition-transform cursor-pointer ${accentColor === hex
-                          ? "scale-110 ring-2 ring-[var(--ink)] ring-offset-2"
-                          : ""
+                        ? "scale-110 ring-2 ring-[var(--ink)] ring-offset-2"
+                        : ""
                         }`}
                       style={{ backgroundColor: hex }}
                     />
