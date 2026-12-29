@@ -327,20 +327,16 @@ export default function DashboardPage() {
 
   // Silky auto-scroll loop that still allows native trackpad/touch/drag scrolling
   useEffect(() => {
+    if (loading || regularMembers.length === 0) return;
     const el = marqueeRef.current;
-    if (!el || regularMembers.length === 0) return;
-
-    const prefersReduced =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (prefersReduced) return;
+    if (!el) return;
 
     let rafId = 0;
     let carry = 0;
 
     const tick = () => {
       if (!marqueePausedRef.current && !marqueeDraggingRef.current) {
-        carry += 0.55;
+        carry += 0.65;
         if (carry >= 1) {
           const step = Math.floor(carry);
           carry -= step;
@@ -356,7 +352,7 @@ export default function DashboardPage() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [regularMembers.length]);
+  }, [loading, regularMembers.length]);
 
   const savingsSummary = useMemo(() => {
     if (!latestPeriod) return null;
@@ -505,7 +501,12 @@ export default function DashboardPage() {
             }}
             className="no-scrollbar flex items-center gap-12 sm:gap-16 overflow-x-auto px-6 sm:px-10 select-none cursor-grab active:cursor-grabbing"
           >
-            {[...regularMembers, ...regularMembers].map((m, idx) => (
+            {[
+              ...regularMembers,
+              ...regularMembers,
+              ...regularMembers,
+              ...regularMembers,
+            ].map((m, idx) => (
               <Link
                 key={`${m.id}-${idx}`}
                 href="/profil"
