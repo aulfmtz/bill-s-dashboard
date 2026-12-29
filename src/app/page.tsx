@@ -90,7 +90,7 @@ export default function DashboardPage() {
 
   // Auto-scrolling + user-scrollable Member Marquee
   const marqueeRef = useRef<HTMLDivElement | null>(null);
-  const marqueePausedRef = useRef(false);
+  const marqueePauseUntilRef = useRef<number>(0);
   const marqueeDraggingRef = useRef<{ startX: number; startScroll: number; moved: boolean } | null>(null);
 
   // Admin Hangout Editor State
@@ -325,28 +325,36 @@ export default function DashboardPage() {
     [members]
   );
 
-  // Silky auto-scroll loop that still allows native trackpad/touch/drag scrolling
+  // Delta-time smooth auto-scroll (consistent on 60Hz & 120Hz displays) + native manual scroll/drag
   useEffect(() => {
     if (loading || regularMembers.length === 0) return;
     const el = marqueeRef.current;
     if (!el) return;
 
     let rafId = 0;
-    let carry = 0;
+    let lastTime = performance.now();
+    let floatScroll = el.scrollLeft;
+    const SPEED_PX_PER_SEC = 58;
 
-    const tick = () => {
-      if (!marqueePausedRef.current && !marqueeDraggingRef.current) {
-        carry += 0.65;
-        if (carry >= 1) {
-          const step = Math.floor(carry);
-          carry -= step;
-          el.scrollLeft += step;
-        }
+    const tick = (now: number) => {
+      const dt = Math.min(50, now - lastTime) / 1000;
+      lastTime = now;
+
+      const isPaused =
+        Boolean(marqueeDraggingRef.current) ||
+        now < marqueePauseUntilRef.current;
+
+      if (isPaused) {
+        floatScroll = el.scrollLeft;
+      } else {
+        floatScroll += SPEED_PX_PER_SEC * dt;
         const half = el.scrollWidth / 2;
-        if (half > 0 && el.scrollLeft >= half) {
-          el.scrollLeft -= half;
+        if (half > 0 && floatScroll >= half) {
+          floatScroll -= half;
         }
+        el.scrollLeft = floatScroll;
       }
+
       rafId = requestAnimationFrame(tick);
     };
 
@@ -462,20 +470,14 @@ export default function DashboardPage() {
         >
           <div
             ref={marqueeRef}
-            onMouseEnter={() => {
-              marqueePausedRef.current = true;
-            }}
-            onMouseLeave={() => {
-              marqueePausedRef.current = false;
-              marqueeDraggingRef.current = null;
+            onWheel={() => {
+              marqueePauseUntilRef.current = performance.now() + 1200;
             }}
             onTouchStart={() => {
-              marqueePausedRef.current = true;
+              marqueePauseUntilRef.current = performance.now() + 60000;
             }}
             onTouchEnd={() => {
-              window.setTimeout(() => {
-                marqueePausedRef.current = false;
-              }, 1200);
+              marqueePauseUntilRef.current = performance.now() + 1000;
             }}
             onMouseDown={(e) => {
               const el = marqueeRef.current;
@@ -495,9 +497,16 @@ export default function DashboardPage() {
               el.scrollLeft = drag.startScroll - dx;
             }}
             onMouseUp={() => {
+              marqueePauseUntilRef.current = performance.now() + 800;
               window.setTimeout(() => {
                 marqueeDraggingRef.current = null;
               }, 0);
+            }}
+            onMouseLeave={() => {
+              if (marqueeDraggingRef.current) {
+                marqueePauseUntilRef.current = performance.now() + 800;
+                marqueeDraggingRef.current = null;
+              }
             }}
             className="no-scrollbar flex items-center gap-12 sm:gap-16 overflow-x-auto px-6 sm:px-10 select-none cursor-grab active:cursor-grabbing"
           >
