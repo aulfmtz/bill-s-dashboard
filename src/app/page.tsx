@@ -1,6 +1,6 @@
 "use client";
 
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowUpRight,
@@ -87,6 +87,11 @@ export default function DashboardPage() {
   const [uploadingGroupPhoto, setUploadingGroupPhoto] = useState(false);
   const [nextTripPhoto, setNextTripPhoto] = useState<string>(NEXT_TRIP_PHOTO);
   const [uploadingNextTripPhoto, setUploadingNextTripPhoto] = useState(false);
+
+  // Auto-scrolling + user-scrollable Member Marquee
+  const marqueeRef = useRef<HTMLDivElement | null>(null);
+  const marqueePausedRef = useRef(false);
+  const marqueeDraggingRef = useRef<{ startX: number; startScroll: number; moved: boolean } | null>(null);
 
   // Admin Hangout Editor State
   const [editingHangout, setEditingHangout] = useState(false);
@@ -320,6 +325,39 @@ export default function DashboardPage() {
     [members]
   );
 
+  // Silky auto-scroll loop that still allows native trackpad/touch/drag scrolling
+  useEffect(() => {
+    const el = marqueeRef.current;
+    if (!el || regularMembers.length === 0) return;
+
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReduced) return;
+
+    let rafId = 0;
+    let carry = 0;
+
+    const tick = () => {
+      if (!marqueePausedRef.current && !marqueeDraggingRef.current) {
+        carry += 0.55;
+        if (carry >= 1) {
+          const step = Math.floor(carry);
+          carry -= step;
+          el.scrollLeft += step;
+        }
+        const half = el.scrollWidth / 2;
+        if (half > 0 && el.scrollLeft >= half) {
+          el.scrollLeft -= half;
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [regularMembers.length]);
+
   const savingsSummary = useMemo(() => {
     if (!latestPeriod) return null;
     const totalTarget = regularMembers.length * latestPeriod.target_amount;
@@ -419,24 +457,71 @@ export default function DashboardPage() {
       </section>
 
       {/* ====================================================================
-          SECTION 2: STANDALONE AUTO-SCROLLING MEMBER MARQUEE (Foto di Atas Nama)
+          SECTION 2: AUTO-SCROLLING + USER-SCROLLABLE MEMBER MARQUEE
           ==================================================================== */}
       {regularMembers.length > 0 && (
         <section
           aria-label="Anggota Billionaire Girls"
-          className="relative left-1/2 -translate-x-1/2 w-screen overflow-hidden py-4"
+          className="relative left-1/2 -translate-x-1/2 w-screen py-4"
         >
-          <div className="animate-bg-marquee flex items-center gap-12 sm:gap-16 pr-12 sm:pr-16">
+          <div
+            ref={marqueeRef}
+            onMouseEnter={() => {
+              marqueePausedRef.current = true;
+            }}
+            onMouseLeave={() => {
+              marqueePausedRef.current = false;
+              marqueeDraggingRef.current = null;
+            }}
+            onTouchStart={() => {
+              marqueePausedRef.current = true;
+            }}
+            onTouchEnd={() => {
+              window.setTimeout(() => {
+                marqueePausedRef.current = false;
+              }, 1200);
+            }}
+            onMouseDown={(e) => {
+              const el = marqueeRef.current;
+              if (!el) return;
+              marqueeDraggingRef.current = {
+                startX: e.clientX,
+                startScroll: el.scrollLeft,
+                moved: false,
+              };
+            }}
+            onMouseMove={(e) => {
+              const drag = marqueeDraggingRef.current;
+              const el = marqueeRef.current;
+              if (!drag || !el) return;
+              const dx = e.clientX - drag.startX;
+              if (Math.abs(dx) > 4) drag.moved = true;
+              el.scrollLeft = drag.startScroll - dx;
+            }}
+            onMouseUp={() => {
+              window.setTimeout(() => {
+                marqueeDraggingRef.current = null;
+              }, 0);
+            }}
+            className="no-scrollbar flex items-center gap-12 sm:gap-16 overflow-x-auto px-6 sm:px-10 select-none cursor-grab active:cursor-grabbing"
+          >
             {[...regularMembers, ...regularMembers].map((m, idx) => (
               <Link
                 key={`${m.id}-${idx}`}
                 href="/profil"
+                draggable={false}
+                onClick={(e) => {
+                  if (marqueeDraggingRef.current?.moved) {
+                    e.preventDefault();
+                  }
+                }}
                 className="group flex flex-col items-center gap-2.5 shrink-0"
               >
                 {m.avatar_url ? (
                   <img
                     src={m.avatar_url}
                     alt={m.name}
+                    draggable={false}
                     className="h-20 w-20 sm:h-24 sm:w-24 rounded-full object-cover transition-transform duration-150 group-hover:scale-105"
                   />
                 ) : (

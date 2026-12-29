@@ -154,6 +154,15 @@
   transform: scale(0.98);
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @keyframes bg-marquee {
   0% {
     transform: translateX(0);
