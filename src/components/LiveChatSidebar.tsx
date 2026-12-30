@@ -2,6 +2,8 @@
 
 import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
+  Bell,
+  BellOff,
   Download,
   ImagePlus,
   Loader2,
@@ -68,6 +70,17 @@ async function downloadChatPhoto(url: string) {
   }
 }
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 export function LiveChatSidebar() {
   const { user, isAdmin, isMember } = useAuth();
   const [open, setOpen] = useState(false);
@@ -87,6 +100,17 @@ export function LiveChatSidebar() {
 
   // Lightbox image preview
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+
+  // Push Notification & In-App Toast state
+  const [pushSupported, setPushSupported] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushHint, setPushHint] = useState<string | null>(null);
+  const [incomingToast, setIncomingToast] = useState<{
+    senderName: string;
+    preview: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Realtime typing indicator (Supabase Broadcast, zero database writes)
   const [typingUsers, setTypingUsers] = useState<
@@ -167,6 +191,17 @@ export function LiveChatSidebar() {
             scrollToBottom("smooth");
           } else if (incoming.sender_id !== user?.id) {
             setUnreadCount((c) => c + 1);
+            const preview = incoming.content?.trim()
+              ? incoming.content.trim().slice(0, 80)
+              : incoming.image_url
+              ? "Mengirim foto baru"
+              : "Mengirim pesan baru";
+            setIncomingToast({ senderName: incoming.sender_name, preview });
+            if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = window.setTimeout(
+              () => setIncomingToast(null),
+              5000
+            );
           }
         }
       )
@@ -269,10 +304,116 @@ export function LiveChatSidebar() {
     }, 2400);
   };
 
+  // Register Service Worker, check push status, and handle notification click open
+  useEffect(() => {
+    if (!isMember || typeof window === "undefined") return;
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("chat") === "open") {
+      setOpen(true);
+      params.delete("chat");
+      const nextUrl = params.toString()
+        ? `${window.location.pathname}?${params.toString()}`
+        : window.location.pathname;
+      window.history.replaceState(null, "", nextUrl);
+    }
+
+    if (!("serviceWorker" in navigator)) return;
+
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === "BG_OPEN_CHAT") {
+        setOpen(true);
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMessage);
+
+    const initPush = async () => {
+      try {
+        const reg = await navigator.serviceWorker.register("/sw.js");
+        const canPush = "PushManager" in window && "Notification" in window;
+        setPushSupported(canPush);
+        if (canPush) {
+          const existing = await reg.pushManager.getSubscription();
+          setPushEnabled(Boolean(existing));
+        }
+      } catch {
+        setPushSupported(false);
+      }
+    };
+    initPush();
+
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", onSwMessage);
+    };
+  }, [isMember]);
+
+  const handleTogglePush = async () => {
+    if (pushBusy) return;
+    setPushHint(null);
+
+    if (!pushSupported) {
+      setPushHint(
+        "Di iPhone, pasang web ke Home Screen dulu (Share → Add to Home Screen) agar notifikasi layar kunci aktif."
+      );
+      return;
+    }
+
+    const vapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+    if (!vapidKey) {
+      setPushHint("Kunci notifikasi belum dikonfigurasi.");
+      return;
+    }
+
+    setPushBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+
+      if (existing) {
+        const endpoint = existing.endpoint;
+        await existing.unsubscribe();
+        await fetch("/api/push/subscribe", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ endpoint }),
+        });
+        setPushEnabled(false);
+        setPushHint("Notifikasi dimatikan untuk perangkat ini.");
+      } else {
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") {
+          setPushHint("Izin notifikasi ditolak di pengaturan browser/HP.");
+          return;
+        }
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey) as BufferSource,
+        });
+        const res = await fetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify(sub.toJSON()),
+        });
+        if (!res.ok) throw new Error("Gagal menyimpan langganan notifikasi.");
+        setPushEnabled(true);
+        setPushHint("Notifikasi aktif! Pesan baru akan masuk ke layar HP-mu.");
+      }
+    } catch (err) {
+      setPushHint(
+        err instanceof Error ? err.message : "Gagal mengatur notifikasi."
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
   // Scroll to bottom when opening drawer
   useEffect(() => {
     if (open) {
       setUnreadCount(0);
+      setIncomingToast(null);
       scrollToBottom("auto");
     }
   }, [open, scrollToBottom]);
@@ -342,12 +483,26 @@ export function LiveChatSidebar() {
         content: text,
         imageFile,
       });
+      const sentText = text;
+      const hadImage = Boolean(imageFile);
       setMessages((prev) =>
         prev.some((m) => m.id === created.id) ? prev : [...prev, created]
       );
       setText("");
       clearPickedPhoto();
       scrollToBottom("smooth");
+
+      // Fire-and-forget Web Push notification to other subscribed members
+      fetch("/api/push/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          senderName: user.name,
+          content: sentText,
+          hasImage: hadImage,
+        }),
+      }).catch(() => {});
     } catch (err) {
       setSendError(
         err instanceof Error ? err.message : "Gagal mengirim pesan."
@@ -381,6 +536,31 @@ export function LiveChatSidebar() {
 
   return (
     <>
+      {/* In-App Preview Toast when new message arrives while sidebar is closed */}
+      {incomingToast && !open && (
+        <button
+          type="button"
+          onClick={() => {
+            setIncomingToast(null);
+            setOpen(true);
+          }}
+          className="fixed left-1/2 top-20 z-50 -translate-x-1/2 flex max-w-sm items-center gap-3 rounded-[10px] border border-[var(--border-gold)] bg-[var(--surface)] px-4 py-3 text-left shadow-xl transition-transform hover:scale-[1.01] cursor-pointer"
+        >
+          <MessageCircle
+            className="h-4 w-4 shrink-0 text-[var(--accent)]"
+            strokeWidth={1.75}
+          />
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-[var(--ink)]">
+              Life Update · {incomingToast.senderName}
+            </p>
+            <p className="truncate text-xs text-[var(--ink-muted)]">
+              {incomingToast.preview}
+            </p>
+          </div>
+        </button>
+      )}
+
       {/* Floating Trigger Button (only for logged-in Members & Admin) */}
       {!open && (
         <button
@@ -434,7 +614,33 @@ export function LiveChatSidebar() {
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleTogglePush}
+                disabled={pushBusy}
+                aria-label={
+                  pushEnabled
+                    ? "Matikan notifikasi pesan baru"
+                    : "Aktifkan notifikasi pesan baru"
+                }
+                title={
+                  pushEnabled
+                    ? "Notifikasi aktif (klik untuk matikan)"
+                    : "Aktifkan notifikasi ke HP/browser"
+                }
+                className={`rounded-full p-2 transition-colors cursor-pointer ${
+                  pushEnabled
+                    ? "bg-[#EBF4EE] text-[#1D5C36] hover:bg-[#DCECE1]"
+                    : "text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)]"
+                }`}
+              >
+                {pushEnabled ? (
+                  <Bell className="h-4 w-4" strokeWidth={1.75} />
+                ) : (
+                  <BellOff className="h-4 w-4" strokeWidth={1.75} />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setFullscreen((f) => !f)}
@@ -458,6 +664,21 @@ export function LiveChatSidebar() {
               </button>
             </div>
           </div>
+
+          {/* Push Notification Status Hint Banner */}
+          {pushHint && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface-elevated)]/70 px-5 py-2 text-[11px] text-[var(--ink)]">
+              <span>{pushHint}</span>
+              <button
+                type="button"
+                onClick={() => setPushHint(null)}
+                aria-label="Tutup info notifikasi"
+                className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+              >
+                <X className="h-3 w-3" strokeWidth={2} />
+              </button>
+            </div>
+          )}
 
           {/* Messages Feed */}
           <div
