@@ -388,6 +388,120 @@ export default function TabunganPage() {
         )}
       </section>
 
+      {/* Info Pembayaran / Rekening Kas */}
+      <section className="relative left-1/2 -translate-x-1/2 w-screen bg-[var(--surface)]/85 py-8">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-2">
+              <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-[var(--accent)] flex items-center gap-1.5">
+                <CreditCard className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Info Pembayaran Kas</span>
+              </p>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h2 className="font-serif-display text-3xl sm:text-4xl text-[var(--ink)] tabular-nums tracking-wide">
+                  {paymentInfo.accountNumber}
+                </h2>
+                <span className="text-sm font-medium text-[var(--ink-muted)]">
+                  {paymentInfo.bankName} · a.n. {paymentInfo.accountHolder}
+                </span>
+              </div>
+              {paymentInfo.note && (
+                <p className="max-w-xl text-xs leading-relaxed text-[var(--ink-muted)]">
+                  {paymentInfo.note}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center shrink-0">
+              <CopyButton
+                text={paymentInfo.accountNumber}
+                label="Salin No. Rekening"
+                copiedLabel="Rekening Tersalin"
+              />
+              {isAdmin && !editingPayment && (
+                <button
+                  type="button"
+                  onClick={openPaymentEditor}
+                  className="luxe-btn-ghost text-xs py-1.5 px-3.5"
+                >
+                  <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Edit Rekening</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {editingPayment && isAdmin && (
+            <form
+              onSubmit={handleSavePaymentInfo}
+              noValidate
+              className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3 pt-6 border-t border-[var(--border)]"
+            >
+              <div>
+                <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                  Nama Bank / E-Wallet
+                </label>
+                <input
+                  type="text"
+                  value={bankNameInput}
+                  onChange={(e) => setBankNameInput(e.target.value)}
+                  className="luxe-input mt-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                  Nomor Rekening
+                </label>
+                <input
+                  type="text"
+                  value={accountNumberInput}
+                  onChange={(e) => setAccountNumberInput(e.target.value)}
+                  className="luxe-input mt-1.5 tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                  Atas Nama
+                </label>
+                <input
+                  type="text"
+                  value={accountHolderInput}
+                  onChange={(e) => setAccountHolderInput(e.target.value)}
+                  className="luxe-input mt-1.5"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                  Catatan Transfer (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={paymentNoteInput}
+                  onChange={(e) => setPaymentNoteInput(e.target.value)}
+                  className="luxe-input mt-1.5"
+                />
+              </div>
+              <div className="sm:col-span-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingPayment(false)}
+                  className="luxe-btn-ghost text-xs py-1.5 px-4"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPayment}
+                  className="luxe-btn-primary text-xs py-1.5 px-4"
+                >
+                  {savingPayment ? "Menyimpan..." : "Simpan Info Rekening"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </section>
+
       {/* Admin "Tambah Tabungan" 2-Way Calculator Form */}
       {addingPlan && isAdmin && (
         <form
@@ -1020,120 +1134,6 @@ export default function TabunganPage() {
           )}
         </>
       )}
-
-      {/* Info Pembayaran / Rekening Kas (Always visible for easy transfer) */}
-      <section className="relative left-1/2 -translate-x-1/2 w-screen bg-[var(--surface)]/85 py-10">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-2">
-              <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-[var(--accent)] flex items-center gap-1.5">
-                <CreditCard className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Info Pembayaran Kas</span>
-              </p>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h2 className="font-serif-display text-3xl sm:text-4xl text-[var(--ink)] tabular-nums tracking-wide">
-                  {paymentInfo.accountNumber}
-                </h2>
-                <span className="text-sm font-medium text-[var(--ink-muted)]">
-                  {paymentInfo.bankName} · a.n. {paymentInfo.accountHolder}
-                </span>
-              </div>
-              {paymentInfo.note && (
-                <p className="max-w-xl text-xs leading-relaxed text-[var(--ink-muted)]">
-                  {paymentInfo.note}
-                </p>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center shrink-0">
-              <CopyButton
-                text={paymentInfo.accountNumber}
-                label="Salin No. Rekening"
-                copiedLabel="Rekening Tersalin"
-              />
-              {isAdmin && !editingPayment && (
-                <button
-                  type="button"
-                  onClick={openPaymentEditor}
-                  className="luxe-btn-ghost text-xs py-1.5 px-3.5"
-                >
-                  <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>Edit Rekening</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {editingPayment && isAdmin && (
-            <form
-              onSubmit={handleSavePaymentInfo}
-              noValidate
-              className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3 pt-6 border-t border-[var(--border)]"
-            >
-              <div>
-                <label className="block text-xs font-medium text-[var(--ink-muted)]">
-                  Nama Bank / E-Wallet
-                </label>
-                <input
-                  type="text"
-                  value={bankNameInput}
-                  onChange={(e) => setBankNameInput(e.target.value)}
-                  className="luxe-input mt-1.5"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[var(--ink-muted)]">
-                  Nomor Rekening
-                </label>
-                <input
-                  type="text"
-                  value={accountNumberInput}
-                  onChange={(e) => setAccountNumberInput(e.target.value)}
-                  className="luxe-input mt-1.5 tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[var(--ink-muted)]">
-                  Atas Nama
-                </label>
-                <input
-                  type="text"
-                  value={accountHolderInput}
-                  onChange={(e) => setAccountHolderInput(e.target.value)}
-                  className="luxe-input mt-1.5"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-[var(--ink-muted)]">
-                  Catatan Transfer (Opsional)
-                </label>
-                <input
-                  type="text"
-                  value={paymentNoteInput}
-                  onChange={(e) => setPaymentNoteInput(e.target.value)}
-                  className="luxe-input mt-1.5"
-                />
-              </div>
-              <div className="sm:col-span-3 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingPayment(false)}
-                  className="luxe-btn-ghost text-xs py-1.5 px-4"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingPayment}
-                  className="luxe-btn-primary text-xs py-1.5 px-4"
-                >
-                  {savingPayment ? "Menyimpan..." : "Simpan Info Rekening"}
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-      </section>
     </div>
   );
 }
