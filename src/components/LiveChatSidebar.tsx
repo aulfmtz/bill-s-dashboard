@@ -88,6 +88,16 @@ export function LiveChatSidebar() {
   // Lightbox image preview
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
+  // Realtime typing indicator (Supabase Broadcast, zero database writes)
+  const [typingUsers, setTypingUsers] = useState<
+    Record<string, { name: string; expiresAt: number }>
+  >({});
+  const channelRef = useRef<ReturnType<NonNullable<typeof supabase>["channel"]> | null>(
+    null
+  );
+  const lastTypingSentRef = useRef<number>(0);
+  const stopTypingTimerRef = useRef<number | null>(null);
+
   const listRef = useRef<HTMLDivElement | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -128,12 +138,14 @@ export function LiveChatSidebar() {
     };
   }, [isMember]);
 
-  // Subscribe to Supabase Realtime for live incoming & deleted messages
+  // Subscribe to Supabase Realtime for live incoming/deleted messages & typing indicator
   useEffect(() => {
     if (!isMember || !isSupabaseConfigured || !supabase) return;
 
     const channel = supabase
-      .channel("bg-life-update-chat")
+      .channel("bg-life-update-chat", {
+        config: { broadcast: { self: false } },
+      })
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "chat_messages" },
@@ -143,6 +155,14 @@ export function LiveChatSidebar() {
             if (prev.some((m) => m.id === incoming.id)) return prev;
             return [...prev, incoming];
           });
+          if (incoming.sender_id) {
+            setTypingUsers((prev) => {
+              if (!prev[incoming.sender_id!]) return prev;
+              const next = { ...prev };
+              delete next[incoming.sender_id!];
+              return next;
+            });
+          }
           if (openRef.current) {
             scrollToBottom("smooth");
           } else if (incoming.sender_id !== user?.id) {
@@ -160,12 +180,94 @@ export function LiveChatSidebar() {
           }
         }
       )
+      .on("broadcast", { event: "typing" }, ({ payload }) => {
+        const data = payload as {
+          userId?: string;
+          name?: string;
+          isTyping?: boolean;
+        };
+        if (!data?.userId || !data?.name || data.userId === user?.id) return;
+        setTypingUsers((prev) => {
+          if (!data.isTyping) {
+            if (!prev[data.userId!]) return prev;
+            const next = { ...prev };
+            delete next[data.userId!];
+            return next;
+          }
+          return {
+            ...prev,
+            [data.userId!]: {
+              name: data.name!,
+              expiresAt: Date.now() + 3200,
+            },
+          };
+        });
+      })
       .subscribe();
 
+    channelRef.current = channel;
+
     return () => {
+      channelRef.current = null;
       supabase?.removeChannel(channel);
     };
   }, [isMember, user?.id, scrollToBottom]);
+
+  // Auto-expire stale typing indicators
+  useEffect(() => {
+    if (Object.keys(typingUsers).length === 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setTypingUsers((prev) => {
+        let changed = false;
+        const next: Record<string, { name: string; expiresAt: number }> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (v.expiresAt > now) next[k] = v;
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }, 900);
+    return () => window.clearInterval(timer);
+  }, [typingUsers]);
+
+  const broadcastTyping = useCallback(
+    (isTyping: boolean) => {
+      if (!channelRef.current || !user) return;
+      channelRef.current.send({
+        type: "broadcast",
+        event: "typing",
+        payload: { userId: user.id, name: user.name, isTyping },
+      });
+    },
+    [user]
+  );
+
+  const handleTextChange = (value: string) => {
+    setText(value);
+    if (!value.trim()) {
+      if (stopTypingTimerRef.current) {
+        window.clearTimeout(stopTypingTimerRef.current);
+        stopTypingTimerRef.current = null;
+      }
+      broadcastTyping(false);
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastTypingSentRef.current > 1200) {
+      lastTypingSentRef.current = now;
+      broadcastTyping(true);
+    }
+
+    if (stopTypingTimerRef.current) {
+      window.clearTimeout(stopTypingTimerRef.current);
+    }
+    stopTypingTimerRef.current = window.setTimeout(() => {
+      broadcastTyping(false);
+      stopTypingTimerRef.current = null;
+    }, 2400);
+  };
 
   // Scroll to bottom when opening drawer
   useEffect(() => {
@@ -226,6 +328,12 @@ export function LiveChatSidebar() {
     if (sending) return;
     if (!text.trim() && !imageFile) return;
 
+    if (stopTypingTimerRef.current) {
+      window.clearTimeout(stopTypingTimerRef.current);
+      stopTypingTimerRef.current = null;
+    }
+    broadcastTyping(false);
+
     setSendError(null);
     setSending(true);
     try {
@@ -260,6 +368,16 @@ export function LiveChatSidebar() {
     await deleteChatMessage(id);
     setMessages((prev) => prev.filter((m) => m.id !== id));
   };
+
+  const typingNames = Object.values(typingUsers).map((t) => t.name);
+  const typingLabel =
+    typingNames.length === 1
+      ? `${typingNames[0]} sedang mengetik...`
+      : typingNames.length === 2
+      ? `${typingNames[0]} dan ${typingNames[1]} sedang mengetik...`
+      : typingNames.length > 2
+      ? `${typingNames[0]}, ${typingNames[1]}, dan ${typingNames.length - 2} lainnya sedang mengetik...`
+      : null;
 
   return (
     <>
@@ -493,6 +611,15 @@ export function LiveChatSidebar() {
             className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:px-6"
           >
             <div className={`mx-auto space-y-2.5 ${fullscreen ? "max-w-3xl" : ""}`}>
+              {typingLabel && (
+                <p
+                  aria-live="polite"
+                  className="px-1 text-[11px] italic text-[var(--ink-muted)]"
+                >
+                  {typingLabel}
+                </p>
+              )}
+
               {imagePreview && (
                 <div className="relative inline-block">
                   <img
@@ -532,7 +659,7 @@ export function LiveChatSidebar() {
                 <textarea
                   rows={1}
                   value={text}
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={(e) => handleTextChange(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="Tulis life update hari ini..."
                   className="luxe-input min-h-[40px] max-h-28 resize-none py-2"
