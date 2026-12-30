@@ -43,6 +43,13 @@ export function getInitials(name: string): string {
     .join("");
 }
 
+export function isVideoUrl(url: string | undefined | null): boolean {
+  if (!url) return false;
+  if (url.startsWith("data:video/")) return true;
+  const clean = url.split("?")[0].toLowerCase();
+  return /\.(mp4|mov|webm|m4v|ogg)$/.test(clean);
+}
+
 /**
  * Menghitung Top 3 tanggal paling banyak available dari 7 member.
  */

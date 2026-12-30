@@ -698,9 +698,12 @@ async function compressImageToDataUrl(
 }
 
 async function uploadPhotoFile(file: File): Promise<string> {
+  const isVideo = file.type.startsWith("video/");
+
   if (isSupabaseConfigured && supabase) {
-    const ext = file.name.split(".").pop() || "jpg";
-    const filePath = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const ext = file.name.split(".").pop() || (isVideo ? "mp4" : "jpg");
+    const folder = isVideo ? "videos/" : "";
+    const filePath = `${folder}${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const { error: uploadError } = await supabase.storage
       .from("album-photos")
       .upload(filePath, file, { cacheControl: "3600", upsert: false });
@@ -710,6 +713,15 @@ async function uploadPhotoFile(file: File): Promise<string> {
       .from("album-photos")
       .getPublicUrl(filePath);
     return pub.publicUrl;
+  }
+
+  if (isVideo) {
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("Gagal membaca file video"));
+      reader.readAsDataURL(file);
+    });
   }
 
   return compressImageToDataUrl(file);
@@ -765,6 +777,20 @@ export async function getAlbumEntries(): Promise<AlbumEntry[]> {
     return ((data ?? []) as AlbumEntry[]).map(normalizeAlbumEntry);
   }
   return readLocalAlbums();
+}
+
+export async function getAlbumEntryById(id: string): Promise<AlbumEntry | null> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("album_entries")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data ? normalizeAlbumEntry(data as AlbumEntry) : null;
+  }
+  const list = readLocalAlbums();
+  return list.find((a) => a.id === id) ?? null;
 }
 
 export async function addAlbumEntry(
