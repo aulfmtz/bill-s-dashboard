@@ -1,12 +1,21 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { AuthProvider } from "@/context/AuthContext";
 import { AppShell } from "@/components/AppShell";
 import "./globals.css";
+
+export const viewport: Viewport = {
+  themeColor: "#F6F5F2",
+};
 
 export const metadata: Metadata = {
   title: "Billionaire Girls — Private Circle Dashboard",
   description:
     "Ruang bersama Billionaire Girls untuk itinerary hangout, jadwal kumpul, tabungan kas bulanan, dan album kenangan.",
+  appleWebApp: {
+    capable: true,
+    title: "Billionaire Girls",
+    statusBarStyle: "default",
+  },
 };
 
 export default function RootLayout({
