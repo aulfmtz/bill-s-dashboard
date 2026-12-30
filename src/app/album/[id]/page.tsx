@@ -111,9 +111,12 @@ export default function AlbumDetailPage() {
   const [editCoverPreview, setEditCoverPreview] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Full-screen Lightbox for single photo/video
+  // Full-screen Lightbox for single photo/video + swipe/slide navigation
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastLightboxWheelRef = useRef<number>(0);
 
   const loadAlbum = useCallback(async () => {
     if (!params?.id) return;
@@ -136,22 +139,29 @@ export default function AlbumDetailPage() {
     ? [album.image_url]
     : [];
 
+  const goPrevLightbox = useCallback(() => {
+    if (photos.length <= 1) return;
+    setLightboxIdx((i) =>
+      i === null ? 0 : (i - 1 + photos.length) % photos.length
+    );
+  }, [photos.length]);
+
+  const goNextLightbox = useCallback(() => {
+    if (photos.length <= 1) return;
+    setLightboxIdx((i) => (i === null ? 0 : (i + 1) % photos.length));
+  }, [photos.length]);
+
   // Keyboard navigation in lightbox
   useEffect(() => {
     if (lightboxIdx === null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setLightboxIdx(null);
-      else if (e.key === "ArrowRight" && photos.length > 1) {
-        setLightboxIdx((i) => (i === null ? null : (i + 1) % photos.length));
-      } else if (e.key === "ArrowLeft" && photos.length > 1) {
-        setLightboxIdx((i) =>
-          i === null ? null : (i - 1 + photos.length) % photos.length
-        );
-      }
+      else if (e.key === "ArrowRight") goNextLightbox();
+      else if (e.key === "ArrowLeft") goPrevLightbox();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [lightboxIdx, photos.length]);
+  }, [lightboxIdx, goNextLightbox, goPrevLightbox]);
 
   const zoomIn = useCallback(() => {
     setZoomIdx((i) => Math.max(0, i - 1));
@@ -841,36 +851,104 @@ export default function AlbumDetailPage() {
             </button>
           </div>
 
-          {/* Media Stage */}
+          {/* Media Stage — Swipe / Slide Left & Right (Touch + Mouse + Trackpad) */}
           <div
-            className="relative flex flex-1 items-center justify-center px-4 overflow-hidden"
+            className="relative flex flex-1 items-center justify-center px-4 overflow-hidden select-none touch-pan-y"
             onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              if (e.touches.length === 1) {
+                swipeStartRef.current = {
+                  x: e.touches[0].clientX,
+                  y: e.touches[0].clientY,
+                };
+                setSwipeOffset(0);
+              }
+            }}
+            onTouchMove={(e) => {
+              if (!swipeStartRef.current || e.touches.length !== 1) return;
+              const dx = e.touches[0].clientX - swipeStartRef.current.x;
+              const dy = e.touches[0].clientY - swipeStartRef.current.y;
+              if (Math.abs(dx) > Math.abs(dy)) {
+                setSwipeOffset(dx);
+              }
+            }}
+            onTouchEnd={() => {
+              if (swipeOffset < -48) {
+                goNextLightbox();
+              } else if (swipeOffset > 48) {
+                goPrevLightbox();
+              }
+              swipeStartRef.current = null;
+              setSwipeOffset(0);
+            }}
+            onMouseDown={(e) => {
+              swipeStartRef.current = { x: e.clientX, y: e.clientY };
+              setSwipeOffset(0);
+            }}
+            onMouseMove={(e) => {
+              if (!swipeStartRef.current) return;
+              const dx = e.clientX - swipeStartRef.current.x;
+              setSwipeOffset(dx);
+            }}
+            onMouseUp={() => {
+              if (swipeOffset < -55) {
+                goNextLightbox();
+              } else if (swipeOffset > 55) {
+                goPrevLightbox();
+              }
+              swipeStartRef.current = null;
+              setSwipeOffset(0);
+            }}
+            onMouseLeave={() => {
+              if (swipeStartRef.current) {
+                swipeStartRef.current = null;
+                setSwipeOffset(0);
+              }
+            }}
+            onWheel={(e) => {
+              if (photos.length <= 1) return;
+              if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 28) {
+                const now = Date.now();
+                if (now - lastLightboxWheelRef.current < 320) return;
+                lastLightboxWheelRef.current = now;
+                if (e.deltaX > 0) goNextLightbox();
+                else goPrevLightbox();
+              }
+            }}
           >
-            {isVideoUrl(activeLightboxUrl) ? (
-              <video
-                src={activeLightboxUrl}
-                controls
-                autoPlay
-                playsInline
-                className="max-h-[75vh] max-w-full rounded-[4px]"
-              />
-            ) : (
-              <img
-                src={activeLightboxUrl}
-                alt={`${album.title} ${lightboxIdx + 1}`}
-                className="max-h-[75vh] max-w-full object-contain"
-              />
-            )}
+            <div
+              className="flex items-center justify-center max-h-[75vh] max-w-full"
+              style={{
+                transform: `translateX(${swipeOffset}px)`,
+                transition:
+                  swipeOffset === 0
+                    ? "transform 180ms cubic-bezier(0.23, 1, 0.32, 1)"
+                    : "none",
+              }}
+            >
+              {isVideoUrl(activeLightboxUrl) ? (
+                <video
+                  src={activeLightboxUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="max-h-[75vh] max-w-full rounded-[4px]"
+                />
+              ) : (
+                <img
+                  src={activeLightboxUrl}
+                  alt={`${album.title} ${lightboxIdx + 1}`}
+                  draggable={false}
+                  className="max-h-[75vh] max-w-full object-contain pointer-events-none"
+                />
+              )}
+            </div>
 
             {photos.length > 1 && (
               <>
                 <button
                   type="button"
-                  onClick={() =>
-                    setLightboxIdx(
-                      (i) => (i === null ? 0 : (i - 1 + photos.length) % photos.length)
-                    )
-                  }
+                  onClick={goPrevLightbox}
                   aria-label="Sebelumnya"
                   className="absolute left-3 sm:left-6 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2.5 text-white hover:bg-white/25 cursor-pointer"
                 >
@@ -878,11 +956,7 @@ export default function AlbumDetailPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    setLightboxIdx((i) =>
-                      i === null ? 0 : (i + 1) % photos.length
-                    )
-                  }
+                  onClick={goNextLightbox}
                   aria-label="Berikutnya"
                   className="absolute right-3 sm:right-6 top-1/2 -translate-y-1/2 rounded-full bg-white/15 p-2.5 text-white hover:bg-white/25 cursor-pointer"
                 >
