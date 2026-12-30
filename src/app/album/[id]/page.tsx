@@ -116,7 +116,9 @@ export default function AlbumDetailPage() {
   const [downloading, setDownloading] = useState(false);
   const slideTrackRef = useRef<HTMLDivElement | null>(null);
   const thumbStripRef = useRef<HTMLDivElement | null>(null);
-  const thumbScrubbingRef = useRef(false);
+  const thumbProgrammaticUntilRef = useRef<number>(0);
+  const thumbScrollRafRef = useRef<number | null>(null);
+  const thumbDraggingRef = useRef(false);
   const swipeStateRef = useRef<{
     startX: number;
     startY: number;
@@ -172,21 +174,53 @@ export default function AlbumDetailPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [lightboxIdx, goNextLightbox, goPrevLightbox]);
 
-  // Auto-center active thumbnail in bottom filmstrip when lightboxIdx changes
+  // Auto-center active thumbnail in bottom filmstrip when lightboxIdx changes from swipe/click/open
   useEffect(() => {
     if (lightboxIdx === null || !thumbStripRef.current) return;
-    if (thumbScrubbingRef.current) return;
-    const activeEl = thumbStripRef.current.querySelector<HTMLElement>(
+    if (thumbDraggingRef.current) return;
+    const strip = thumbStripRef.current;
+    const activeEl = strip.querySelector<HTMLElement>(
       `[data-thumb-idx="${lightboxIdx}"]`
     );
     if (activeEl) {
-      activeEl.scrollIntoView({
+      thumbProgrammaticUntilRef.current = performance.now() + 420;
+      const targetLeft =
+        activeEl.offsetLeft - strip.clientWidth / 2 + activeEl.clientWidth / 2;
+      strip.scrollTo({
+        left: Math.max(0, targetLeft),
         behavior: "smooth",
-        inline: "center",
-        block: "nearest",
       });
     }
   }, [lightboxIdx]);
+
+  const handleThumbStripScroll = useCallback(() => {
+    if (performance.now() < thumbProgrammaticUntilRef.current) return;
+    if (thumbScrollRafRef.current !== null) return;
+
+    thumbScrollRafRef.current = requestAnimationFrame(() => {
+      thumbScrollRafRef.current = null;
+      const strip = thumbStripRef.current;
+      if (!strip) return;
+
+      const stripCenter = strip.scrollLeft + strip.clientWidth / 2;
+      const buttons = strip.querySelectorAll<HTMLElement>("[data-thumb-idx]");
+      let closestIdx: number | null = null;
+      let minDist = Infinity;
+
+      buttons.forEach((btn) => {
+        const btnCenter = btn.offsetLeft + btn.clientWidth / 2;
+        const dist = Math.abs(btnCenter - stripCenter);
+        if (dist < minDist) {
+          minDist = dist;
+          closestIdx = Number(btn.dataset.thumbIdx);
+        }
+      });
+
+      if (closestIdx !== null && !Number.isNaN(closestIdx)) {
+        setLightboxIdx((prev) => (prev === closestIdx ? prev : closestIdx));
+      }
+    });
+  }, []);
 
   const animateGridSettle = useCallback((direction: "in" | "out") => {
     const el = galleryRef.current;
@@ -1152,36 +1186,33 @@ export default function AlbumDetailPage() {
             )}
           </div>
 
-          {/* iPhone Photos Bottom Thumbnail Scrubber Strip (Tap or Scrub Left/Right) */}
+          {/* iPhone Photos Bottom Thumbnail Scrubber Strip — Foto di Tengah Otomatis Tampil */}
           {photos.length > 1 && (
             <div
-              className="shrink-0 px-3 pt-2 pb-1"
+              className="relative shrink-0 pt-2 pb-1"
               onClick={(e) => e.stopPropagation()}
             >
+              {/* Subtle center tick indicator */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none mx-auto mb-1 h-1 w-5 rounded-full bg-white/40"
+              />
               <div
                 ref={thumbStripRef}
+                onScroll={handleThumbStripScroll}
                 onTouchStart={() => {
-                  thumbScrubbingRef.current = true;
-                }}
-                onTouchMove={(e) => {
-                  const touch = e.touches[0];
-                  if (!touch) return;
-                  const target = document.elementFromPoint(
-                    touch.clientX,
-                    touch.clientY
-                  ) as HTMLElement | null;
-                  const btn = target?.closest<HTMLElement>("[data-thumb-idx]");
-                  if (btn) {
-                    const idx = Number(btn.dataset.thumbIdx);
-                    if (!Number.isNaN(idx) && idx !== lightboxIdx) {
-                      setLightboxIdx(idx);
-                    }
-                  }
+                  thumbDraggingRef.current = true;
+                  thumbProgrammaticUntilRef.current = 0;
                 }}
                 onTouchEnd={() => {
-                  thumbScrubbingRef.current = false;
+                  window.setTimeout(() => {
+                    thumbDraggingRef.current = false;
+                  }, 150);
                 }}
-                className="no-scrollbar mx-auto flex max-w-2xl items-center justify-start sm:justify-center gap-1 overflow-x-auto px-4 py-1"
+                onWheel={() => {
+                  thumbProgrammaticUntilRef.current = 0;
+                }}
+                className="no-scrollbar relative mx-auto flex max-w-2xl items-center gap-1.5 overflow-x-auto px-[calc(50%-24px)] py-1"
               >
                 {photos.map((src, idx) => {
                   const isActive = idx === lightboxIdx;
@@ -1191,7 +1222,10 @@ export default function AlbumDetailPage() {
                       key={`thumb-${idx}`}
                       type="button"
                       data-thumb-idx={idx}
-                      onClick={() => setLightboxIdx(idx)}
+                      onClick={() => {
+                        thumbDraggingRef.current = false;
+                        setLightboxIdx(idx);
+                      }}
                       aria-label={`Lihat item ${idx + 1}`}
                       className={`relative shrink-0 overflow-hidden rounded-[3px] transition-[width,margin,opacity] duration-150 cursor-pointer ${
                         isActive
