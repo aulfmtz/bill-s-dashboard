@@ -244,6 +244,19 @@ alter table public.push_subscriptions enable row level security;
 drop policy if exists "App manage push_subscriptions" on public.push_subscriptions;
 create policy "App manage push_subscriptions" on public.push_subscriptions for all using (true) with check (true);
 
+-- 11. Chat Read Receipts (1 baris per member — ringan & realtime)
+create table if not exists public.chat_reads (
+  member_id uuid primary key references public.members(id) on delete cascade,
+  member_name text not null,
+  member_avatar text,
+  member_accent text default '#6E5D4F',
+  last_read_at timestamptz not null default now()
+);
+
+alter table public.chat_reads enable row level security;
+drop policy if exists "App manage chat_reads" on public.chat_reads;
+create policy "App manage chat_reads" on public.chat_reads for all using (true) with check (true);
+
 -- ============================================================================
 -- Storage Bucket untuk Upload Foto Album
 -- ============================================================================

@@ -12,6 +12,7 @@ import {
   AlbumEntry,
   AvailabilityVote,
   ChatMessage,
+  ChatReadReceipt,
   Hangout,
   Member,
   SavingsPayment,
@@ -1377,4 +1378,59 @@ export async function deleteChatMessage(id: string): Promise<void> {
     CHAT_LOCAL_KEY,
     list.filter((m) => m.id !== id)
   );
+}
+
+const CHAT_READS_LOCAL_KEY = "bg_demo_chat_reads_v1";
+
+export async function getChatReads(): Promise<ChatReadReceipt[]> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase.from("chat_reads").select("*");
+    if (error) return [];
+    return (data ?? []) as ChatReadReceipt[];
+  }
+  return readLocal<ChatReadReceipt[]>(CHAT_READS_LOCAL_KEY, []);
+}
+
+export async function markChatRead(user: SessionUser): Promise<ChatReadReceipt | null> {
+  const nowIso = new Date().toISOString();
+  const isUuid =
+    typeof user.id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      user.id
+    );
+
+  if (isSupabaseConfigured && supabase) {
+    if (!isUuid) return null;
+    const { data, error } = await supabase
+      .from("chat_reads")
+      .upsert(
+        {
+          member_id: user.id,
+          member_name: user.name,
+          member_avatar: user.avatar_url ?? null,
+          member_accent: user.accent_color || "#6E5D4F",
+          last_read_at: nowIso,
+        },
+        { onConflict: "member_id" }
+      )
+      .select()
+      .single();
+    if (error) return null;
+    return data as ChatReadReceipt;
+  }
+
+  const list = readLocal<ChatReadReceipt[]>(CHAT_READS_LOCAL_KEY, []);
+  const record: ChatReadReceipt = {
+    member_id: user.id,
+    member_name: user.name,
+    member_avatar: user.avatar_url ?? null,
+    member_accent: user.accent_color || "#6E5D4F",
+    last_read_at: nowIso,
+  };
+  const exists = list.some((r) => r.member_id === user.id);
+  const next = exists
+    ? list.map((r) => (r.member_id === user.id ? record : r))
+    : [...list, record];
+  writeLocal(CHAT_READS_LOCAL_KEY, next);
+  return record;
 }

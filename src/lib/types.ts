@@ -105,3 +105,11 @@ export interface ChatMessage {
   image_url?: string | null;
   created_at: string;
 }
+
+export interface ChatReadReceipt {
+  member_id: string;
+  member_name: string;
+  member_avatar?: string | null;
+  member_accent?: string | null;
+  last_read_at: string;
+}
