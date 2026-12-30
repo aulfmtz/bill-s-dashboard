@@ -663,8 +663,8 @@ export function LiveChatSidebar() {
           aria-label="Life Update Live Chat"
           className={`fixed z-50 flex flex-col bg-[var(--canvas)] shadow-2xl transition-all duration-200 ${
             fullscreen
-              ? "inset-0 h-screen w-screen"
-              : "inset-y-0 right-0 h-screen w-full sm:w-[430px] border-l border-[var(--border)]"
+              ? "inset-0 h-[100dvh] w-screen"
+              : "inset-y-0 right-0 h-[100dvh] w-full sm:w-[430px] border-l border-[var(--border)]"
           }`}
         >
           {/* Chat Header */}
@@ -911,7 +911,7 @@ export function LiveChatSidebar() {
           {/* Composer Footer */}
           <form
             onSubmit={handleSend}
-            className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:px-6"
+            className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6"
           >
             <div className={`mx-auto space-y-2.5 ${fullscreen ? "max-w-3xl" : ""}`}>
               {typingLabel && (
@@ -961,11 +961,13 @@ export function LiveChatSidebar() {
 
                 <textarea
                   rows={1}
+                  inputMode="text"
+                  enterKeyHint="send"
                   value={text}
                   onChange={(e) => handleTextChange(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="Tulis life update hari ini..."
-                  className="luxe-input min-h-[40px] max-h-28 resize-none py-2"
+                  className="luxe-input min-h-[44px] max-h-28 resize-none py-2.5"
                 />
 
                 <button
