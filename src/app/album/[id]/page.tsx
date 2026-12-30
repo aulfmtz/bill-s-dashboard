@@ -921,7 +921,9 @@ export default function AlbumDetailPage() {
 
           {/* Media Stage — 60fps 3-Slide GPU Swipe Track (Zero React re-render while swiping) */}
           <div
-            className="relative flex flex-1 items-center justify-center overflow-hidden select-none touch-pan-y"
+            className={`relative flex flex-1 items-center overflow-hidden select-none touch-pan-y ${
+              photos.length > 1 ? "justify-start" : "justify-center"
+            }`}
             onClick={(e) => e.stopPropagation()}
             onTouchStart={(e) => {
               if (e.touches.length !== 1 || photos.length <= 1) return;
