@@ -115,6 +115,8 @@ export default function AlbumDetailPage() {
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [downloading, setDownloading] = useState(false);
   const slideTrackRef = useRef<HTMLDivElement | null>(null);
+  const thumbStripRef = useRef<HTMLDivElement | null>(null);
+  const thumbScrubbingRef = useRef(false);
   const swipeStateRef = useRef<{
     startX: number;
     startY: number;
@@ -170,13 +172,54 @@ export default function AlbumDetailPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [lightboxIdx, goNextLightbox, goPrevLightbox]);
 
-  const zoomIn = useCallback(() => {
-    setZoomIdx((i) => Math.max(0, i - 1));
+  // Auto-center active thumbnail in bottom filmstrip when lightboxIdx changes
+  useEffect(() => {
+    if (lightboxIdx === null || !thumbStripRef.current) return;
+    if (thumbScrubbingRef.current) return;
+    const activeEl = thumbStripRef.current.querySelector<HTMLElement>(
+      `[data-thumb-idx="${lightboxIdx}"]`
+    );
+    if (activeEl) {
+      activeEl.scrollIntoView({
+        behavior: "smooth",
+        inline: "center",
+        block: "nearest",
+      });
+    }
+  }, [lightboxIdx]);
+
+  const animateGridSettle = useCallback((direction: "in" | "out") => {
+    const el = galleryRef.current;
+    if (!el) return;
+    el.style.transition = "none";
+    el.style.opacity = "0.78";
+    el.style.transform = direction === "out" ? "scale(1.04)" : "scale(0.96)";
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (!galleryRef.current) return;
+        galleryRef.current.style.transition =
+          "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out";
+        galleryRef.current.style.opacity = "1";
+        galleryRef.current.style.transform = "scale(1)";
+      });
+    });
   }, []);
 
+  const zoomIn = useCallback(() => {
+    setZoomIdx((i) => {
+      const next = Math.max(0, i - 1);
+      if (next !== i) animateGridSettle("in");
+      return next;
+    });
+  }, [animateGridSettle]);
+
   const zoomOut = useCallback(() => {
-    setZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
-  }, []);
+    setZoomIdx((i) => {
+      const next = Math.min(ZOOM_LEVELS.length - 1, i + 1);
+      if (next !== i) animateGridSettle("out");
+      return next;
+    });
+  }, [animateGridSettle]);
 
   // Intercept Cmd+/Cmd-/Cmd0 keyboard shortcuts to zoom gallery instead of browser page
   useEffect(() => {
@@ -229,13 +272,9 @@ export default function AlbumDetailPage() {
         if (!pinchTriggeredRef.current) {
           if (ratio > 1.16) {
             pinchTriggeredRef.current = true;
-            el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)";
-            el.style.transform = "scale(1)";
             zoomIn();
-          } else if (ratio < 0.86) {
+          } else if (ratio < 0.85) {
             pinchTriggeredRef.current = true;
-            el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)";
-            el.style.transform = "scale(1)";
             zoomOut();
           }
         }
@@ -243,11 +282,11 @@ export default function AlbumDetailPage() {
     };
 
     const onTouchEnd = () => {
-      if (pinchStartDistRef.current !== null) {
-        el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)";
+      if (pinchStartDistRef.current !== null && !pinchTriggeredRef.current) {
+        el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
         el.style.transform = "scale(1)";
-        el.style.willChange = "auto";
       }
+      el.style.willChange = "auto";
       pinchStartDistRef.current = null;
       pinchTriggeredRef.current = false;
     };
@@ -855,19 +894,26 @@ export default function AlbumDetailPage() {
           aria-modal="true"
           onClick={() => setLightboxIdx(null)}
         >
-          {/* Lightbox Top Bar */}
+          {/* Lightbox Top Bar — Judul Album + Tanggal + Counter (Apple Photos Style) */}
           <div
-            className="flex h-14 shrink-0 items-center justify-between px-4 sm:px-6"
+            className="flex min-h-[60px] shrink-0 items-center justify-between gap-3 px-4 py-2 sm:px-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <span className="text-xs text-white/75 tabular-nums">
-              {lightboxIdx + 1} / {photos.length}
-            </span>
+            <div className="w-9 shrink-0" />
+            <div className="min-w-0 text-center">
+              <p className="truncate text-sm font-medium text-white">
+                {album.title}
+              </p>
+              <p className="mt-0.5 text-[11px] text-white/65 tabular-nums">
+                {album.event_date ? `${formatDateShort(album.event_date)} · ` : ""}
+                {lightboxIdx + 1} / {photos.length}
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setLightboxIdx(null)}
               aria-label="Tutup tampilan penuh"
-              className="rounded-full bg-white/10 p-2 text-white hover:bg-white/20 cursor-pointer"
+              className="rounded-full bg-white/10 p-2 text-white hover:bg-white/20 shrink-0 cursor-pointer"
             >
               <X className="h-4 w-4" strokeWidth={1.75} />
             </button>
@@ -1103,6 +1149,77 @@ export default function AlbumDetailPage() {
               </>
             )}
           </div>
+
+          {/* iPhone Photos Bottom Thumbnail Scrubber Strip (Tap or Scrub Left/Right) */}
+          {photos.length > 1 && (
+            <div
+              className="shrink-0 px-3 pt-2 pb-1"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                ref={thumbStripRef}
+                onTouchStart={() => {
+                  thumbScrubbingRef.current = true;
+                }}
+                onTouchMove={(e) => {
+                  const touch = e.touches[0];
+                  if (!touch) return;
+                  const target = document.elementFromPoint(
+                    touch.clientX,
+                    touch.clientY
+                  ) as HTMLElement | null;
+                  const btn = target?.closest<HTMLElement>("[data-thumb-idx]");
+                  if (btn) {
+                    const idx = Number(btn.dataset.thumbIdx);
+                    if (!Number.isNaN(idx) && idx !== lightboxIdx) {
+                      setLightboxIdx(idx);
+                    }
+                  }
+                }}
+                onTouchEnd={() => {
+                  thumbScrubbingRef.current = false;
+                }}
+                className="no-scrollbar mx-auto flex max-w-2xl items-center justify-start sm:justify-center gap-1 overflow-x-auto px-4 py-1"
+              >
+                {photos.map((src, idx) => {
+                  const isActive = idx === lightboxIdx;
+                  const isVid = isVideoUrl(src);
+                  return (
+                    <button
+                      key={`thumb-${idx}`}
+                      type="button"
+                      data-thumb-idx={idx}
+                      onClick={() => setLightboxIdx(idx)}
+                      aria-label={`Lihat item ${idx + 1}`}
+                      className={`relative shrink-0 overflow-hidden rounded-[3px] transition-[width,margin,opacity] duration-150 cursor-pointer ${
+                        isActive
+                          ? "mx-1.5 h-12 w-12 ring-2 ring-white opacity-100"
+                          : "h-10 w-7 opacity-55 hover:opacity-90"
+                      }`}
+                    >
+                      {isVid ? (
+                        <video
+                          src={src}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="h-full w-full object-cover pointer-events-none"
+                        />
+                      ) : (
+                        <img
+                          src={src}
+                          alt={`Preview ${idx + 1}`}
+                          loading="lazy"
+                          draggable={false}
+                          className="h-full w-full object-cover pointer-events-none"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Lightbox Action Footer */}
           <div
