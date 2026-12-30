@@ -1,13 +1,9 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { getMembers, loginMember } from "@/lib/data-service";
-import { isSupabaseConfigured } from "@/lib/supabase";
 import { SessionUser } from "@/lib/types";
 
-const SESSION_KEY = "bg_session_user_v1";
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LEGACY_SESSION_KEY = "bg_session_user_v1";
 
 interface AuthContextValue {
   user: SessionUser | null;
@@ -18,9 +14,12 @@ interface AuthContextValue {
   loginModalOpen: boolean;
   openLoginModal: () => void;
   closeLoginModal: () => void;
-  login: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  login: (
+    username: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   updateSessionUser: (nextUser: SessionUser) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -32,38 +31,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    const hydrate = async () => {
+    const hydrateFromCookie = async () => {
       try {
-        const raw = window.localStorage.getItem(SESSION_KEY);
-        if (!raw) return;
-        const parsed = JSON.parse(raw) as SessionUser;
+        // Bersihkan sisa sesi localStorage lama jika ada
+        window.localStorage.removeItem(LEGACY_SESSION_KEY);
 
-        // Jika berpindah dari Mode Demo (id "m-admin") ke Supabase (UUID),
-        // otomatis sinkronkan sesi ke UUID asli di Supabase berdasarkan username.
-        if (isSupabaseConfigured && parsed?.id && !UUID_RE.test(parsed.id)) {
-          const allMembers = await getMembers();
-          const matched = allMembers.find(
-            (m) => m.username.toLowerCase() === parsed.username.toLowerCase()
-          );
-          if (!active) return;
-          if (matched) {
-            setUser(matched);
-            window.localStorage.setItem(SESSION_KEY, JSON.stringify(matched));
-          } else {
-            window.localStorage.removeItem(SESSION_KEY);
-            setUser(null);
-          }
-          return;
+        const res = await fetch("/api/auth/me", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { user: SessionUser | null };
+        if (active) {
+          setUser(data.user ?? null);
         }
-
-        if (active) setUser(parsed);
       } catch {
-        // ignore corrupted session
+        if (active) setUser(null);
       } finally {
         if (active) setHydrated(true);
       }
     };
-    hydrate();
+    hydrateFromCookie();
     return () => {
       active = false;
     };
@@ -71,12 +60,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (username: string, password: string) => {
     try {
-      const logged = await loginMember(username, password);
-      if (!logged) {
-        return { ok: false, error: "Username atau password tidak sesuai." };
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ username, password }),
+      });
+      const data = (await res.json()) as {
+        user?: SessionUser;
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        return {
+          ok: false,
+          error: data.error ?? "Username atau password tidak sesuai.",
+        };
       }
-      setUser(logged);
-      window.localStorage.setItem(SESSION_KEY, JSON.stringify(logged));
+      setUser(data.user);
       setLoginModalOpen(false);
       return { ok: true };
     } catch (err) {
@@ -89,12 +89,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateSessionUser = (nextUser: SessionUser) => {
     setUser(nextUser);
-    window.localStorage.setItem(SESSION_KEY, JSON.stringify(nextUser));
   };
 
-  const logout = () => {
-    setUser(null);
-    window.localStorage.removeItem(SESSION_KEY);
+  const logout = async () => {
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+    } finally {
+      setUser(null);
+    }
   };
 
   return (
