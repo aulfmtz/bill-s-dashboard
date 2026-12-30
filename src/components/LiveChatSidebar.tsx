@@ -10,6 +10,7 @@ import {
   Maximize2,
   MessageCircle,
   Minimize2,
+  RefreshCw,
   Send,
   X,
 } from "lucide-react";
@@ -88,6 +89,7 @@ export function LiveChatSidebar() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -133,6 +135,41 @@ export function LiveChatSidebar() {
     }, 40);
   }, []);
 
+  const fetchLatestMessages = useCallback(
+    async (scrollAfter = false) => {
+      try {
+        const res = await getChatMessages(40);
+        setMessages((prev) => {
+          // Pertahankan pesan lama yang sudah di-load jika ada, lalu gabungkan terbaru
+          const map = new Map<string, ChatMessage>();
+          for (const m of prev) map.set(m.id, m);
+          for (const m of res.messages) map.set(m.id, m);
+          return Array.from(map.values()).sort((a, b) =>
+            a.created_at.localeCompare(b.created_at)
+          );
+        });
+        setHasMore((prev) => prev || res.hasMore);
+        if (scrollAfter) scrollToBottom("smooth");
+      } catch {
+        // ignore transient fetch errors
+      }
+    },
+    [scrollToBottom]
+  );
+
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const res = await getChatMessages(40);
+      setMessages(res.messages);
+      setHasMore(res.hasMore);
+      scrollToBottom("smooth");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   // Load initial messages when logged in
   useEffect(() => {
     if (!isMember) {
@@ -157,10 +194,21 @@ export function LiveChatSidebar() {
     };
     load();
 
+    // Otomatis sinkronkan ulang pesan saat kembali membuka aplikasi / tab dari background
+    const onResume = () => {
+      if (document.visibilityState === "visible") {
+        fetchLatestMessages(openRef.current);
+      }
+    };
+    document.addEventListener("visibilitychange", onResume);
+    window.addEventListener("focus", onResume);
+
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onResume);
+      window.removeEventListener("focus", onResume);
     };
-  }, [isMember]);
+  }, [isMember, fetchLatestMessages]);
 
   // Subscribe to Supabase Realtime for live incoming/deleted messages & typing indicator
   useEffect(() => {
@@ -409,14 +457,35 @@ export function LiveChatSidebar() {
     }
   };
 
-  // Scroll to bottom when opening drawer
+  // Beri tahu Service Worker apakah user sedang berada di dalam room chat Life Update
+  useEffect(() => {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    const notifySw = () => {
+      const isViewingChat = open && document.visibilityState === "visible";
+      navigator.serviceWorker.controller?.postMessage({
+        type: "BG_CHAT_STATE",
+        open: isViewingChat,
+      });
+    };
+    notifySw();
+    document.addEventListener("visibilitychange", notifySw);
+    return () => {
+      document.removeEventListener("visibilitychange", notifySw);
+      navigator.serviceWorker.controller?.postMessage({
+        type: "BG_CHAT_STATE",
+        open: false,
+      });
+    };
+  }, [open]);
+
+  // Scroll to bottom & resync when opening drawer
   useEffect(() => {
     if (open) {
       setUnreadCount(0);
       setIncomingToast(null);
-      scrollToBottom("auto");
+      fetchLatestMessages(true);
     }
-  }, [open, scrollToBottom]);
+  }, [open, fetchLatestMessages]);
 
   // Escape closes lightbox or drawer
   useEffect(() => {
@@ -615,6 +684,19 @@ export function LiveChatSidebar() {
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                disabled={refreshing}
+                aria-label="Muat ulang pesan chat"
+                title="Refresh pesan"
+                className="rounded-full p-2 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)] cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
+                  strokeWidth={1.75}
+                />
+              </button>
               <button
                 type="button"
                 onClick={handleTogglePush}
