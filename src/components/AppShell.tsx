@@ -6,12 +6,14 @@ import { usePathname } from "next/navigation";
 import {
   CalendarDays,
   Camera,
+  CheckCircle2,
   LayoutDashboard,
   LogIn,
   LogOut,
   ShieldCheck,
   UserCircle2,
   Wallet,
+  X,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { getInitials } from "@/lib/format";
@@ -29,8 +31,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user, isAdmin, logout } = useAuth();
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
+  const [logoutToastVisible, setLogoutToastVisible] = useState(false);
 
   const isLoginPage = pathname === "/login";
+
+  const handleConfirmLogout = async () => {
+    await logout();
+    setConfirmLogoutOpen(false);
+    setLogoutToastVisible(true);
+    window.setTimeout(() => setLogoutToastVisible(false), 3800);
+  };
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--canvas)] text-[var(--ink)] overflow-x-clip">
@@ -221,10 +231,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  logout();
-                  setConfirmLogoutOpen(false);
-                }}
+                onClick={handleConfirmLogout}
                 className="luxe-btn-primary text-xs py-2 px-4"
               >
                 <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -232,6 +239,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Logout Success Toast Notification */}
+      {logoutToastVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-1/2 top-20 z-50 -translate-x-1/2 flex items-center gap-2.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 shadow-lg"
+        >
+          <CheckCircle2
+            className="h-4 w-4 shrink-0 text-[#1D5C36]"
+            strokeWidth={2}
+          />
+          <span className="text-xs font-medium text-[var(--ink)]">
+            Anda sudah berhasil logout.
+          </span>
+          <button
+            type="button"
+            onClick={() => setLogoutToastVisible(false)}
+            aria-label="Tutup pemberitahuan"
+            className="ml-1 rounded-full p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)] cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+          </button>
         </div>
       )}
     </div>
