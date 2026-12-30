@@ -3,7 +3,6 @@
 import {
   ChangeEvent,
   FormEvent,
-  TouchEvent,
   useCallback,
   useEffect,
   useRef,
@@ -86,9 +85,11 @@ export default function AlbumDetailPage() {
   const [zoomIdx, setZoomIdx] = useState<number>(2);
   const cols = ZOOM_LEVELS[zoomIdx];
 
-  // Pinch-to-zoom tracking for mobile touch screens
+  // Native non-passive pinch-to-zoom (mobile + MacBook trackpad) & Cmd+/Cmd- ref
+  const galleryRef = useRef<HTMLElement | null>(null);
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchTriggeredRef = useRef(false);
+  const lastWheelZoomRef = useRef<number>(0);
 
   // Uploading new photos/videos from first grid tile
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -152,47 +153,108 @@ export default function AlbumDetailPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [lightboxIdx, photos.length]);
 
-  const zoomIn = () => setZoomIdx((i) => Math.max(0, i - 1));
-  const zoomOut = () =>
+  const zoomIn = useCallback(() => {
+    setZoomIdx((i) => Math.max(0, i - 1));
+  }, []);
+
+  const zoomOut = useCallback(() => {
     setZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
+  }, []);
 
-  // Two-finger pinch gesture on gallery grid
-  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartDistRef.current = Math.hypot(dx, dy);
-      pinchTriggeredRef.current = false;
-    }
-  };
-
-  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
-    if (
-      e.touches.length === 2 &&
-      pinchStartDistRef.current !== null &&
-      !pinchTriggeredRef.current
-    ) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const currentDist = Math.hypot(dx, dy);
-      const ratio = currentDist / pinchStartDistRef.current;
-
-      if (ratio > 1.25) {
-        // Pinch out -> Zoom IN (fewer, larger photos)
+  // Intercept Cmd+/Cmd-/Cmd0 keyboard shortcuts to zoom gallery instead of browser page
+  useEffect(() => {
+    if (lightboxIdx !== null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
         zoomIn();
-        pinchTriggeredRef.current = true;
-      } else if (ratio < 0.78) {
-        // Pinch in -> Zoom OUT (more, smaller photos)
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
         zoomOut();
-        pinchTriggeredRef.current = true;
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoomIdx(2); // Reset ke 4 kolom
       }
-    }
-  };
+    };
+    window.addEventListener("keydown", onKeyDown, { passive: false });
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxIdx, zoomIn, zoomOut]);
 
-  const handleTouchEnd = () => {
-    pinchStartDistRef.current = null;
-    pinchTriggeredRef.current = false;
-  };
+  // Native non-passive touch pinch (mobile) + trackpad pinch (ctrlKey wheel) on gallery
+  useEffect(() => {
+    const el = galleryRef.current;
+    if (!el || lightboxIdx !== null) return;
+
+    const onTouchStart = (e: globalThis.TouchEvent) => {
+      if (e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchStartDistRef.current = Math.hypot(dx, dy);
+        pinchTriggeredRef.current = false;
+      }
+    };
+
+    const onTouchMove = (e: globalThis.TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault(); // Cegah browser zoom seluruh halaman
+        if (pinchStartDistRef.current !== null && !pinchTriggeredRef.current) {
+          const dx = e.touches[0].clientX - e.touches[1].clientX;
+          const dy = e.touches[0].clientY - e.touches[1].clientY;
+          const currentDist = Math.hypot(dx, dy);
+          const ratio = currentDist / pinchStartDistRef.current;
+
+          if (ratio > 1.2) {
+            zoomIn();
+            pinchTriggeredRef.current = true;
+          } else if (ratio < 0.82) {
+            zoomOut();
+            pinchTriggeredRef.current = true;
+          }
+        }
+      }
+    };
+
+    const onTouchEnd = () => {
+      pinchStartDistRef.current = null;
+      pinchTriggeredRef.current = false;
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      // MacBook trackpad pinch fires wheel with ctrlKey=true
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelZoomRef.current < 260) return;
+      if (e.deltaY < -2) {
+        lastWheelZoomRef.current = now;
+        zoomIn();
+      } else if (e.deltaY > 2) {
+        lastWheelZoomRef.current = now;
+        zoomOut();
+      }
+    };
+
+    const preventGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("gesturestart", preventGesture, { passive: false });
+    el.addEventListener("gesturechange", preventGesture, { passive: false });
+
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("gesturestart", preventGesture);
+      el.removeEventListener("gesturechange", preventGesture);
+    };
+  }, [lightboxIdx, zoomIn, zoomOut, loading]);
 
   const handleUploadMedia = async (e: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files ?? []);
@@ -656,12 +718,10 @@ export default function AlbumDetailPage() {
         </div>
       </div>
 
-      {/* iPhone Photos Gallery Grid (Pinch-to-Zoom enabled) */}
+      {/* iPhone Photos Gallery Grid (Non-passive Pinch-to-Zoom + Trackpad Pinch + Cmd+/-) */}
       <section
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className={`grid ${gridGapClass} transition-all duration-200`}
+        ref={galleryRef}
+        className={`grid ${gridGapClass} transition-all duration-200 touch-pan-y`}
         style={{
           gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
         }}
