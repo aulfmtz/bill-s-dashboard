@@ -11,6 +11,7 @@ import { isSupabaseConfigured, supabase } from "./supabase";
 import {
   AlbumEntry,
   AvailabilityVote,
+  ChatMessage,
   Hangout,
   Member,
   SavingsPayment,
@@ -1105,3 +1106,249 @@ export const getNextTripPhotoUrl = (fallbackUrl: string) =>
 
 export const uploadNextTripPhoto = (file: File) =>
   uploadSitePhoto("next_trip_photo_url", file);
+
+export interface PaymentInfo {
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+  note?: string;
+}
+
+export const DEFAULT_PAYMENT_INFO: PaymentInfo = {
+  bankName: "Bank Jago",
+  accountNumber: "508302551895",
+  accountHolder: "Bendahara Billionaire Girls",
+  note: "Sertakan nama di berita transfer atau kirim bukti transfer ke grup ya girls.",
+};
+
+export async function getPaymentInfo(): Promise<PaymentInfo> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("site_settings")
+      .select("value")
+      .eq("key", "payment_info")
+      .maybeSingle();
+    if (!error && data?.value) {
+      try {
+        return {
+          ...DEFAULT_PAYMENT_INFO,
+          ...(JSON.parse(data.value) as Partial<PaymentInfo>),
+        };
+      } catch {
+        return DEFAULT_PAYMENT_INFO;
+      }
+    }
+    return DEFAULT_PAYMENT_INFO;
+  }
+
+  if (typeof window !== "undefined") {
+    const raw = window.localStorage.getItem("bg_site_payment_info_v1");
+    if (raw) {
+      try {
+        return {
+          ...DEFAULT_PAYMENT_INFO,
+          ...(JSON.parse(raw) as Partial<PaymentInfo>),
+        };
+      } catch {
+        return DEFAULT_PAYMENT_INFO;
+      }
+    }
+  }
+  return DEFAULT_PAYMENT_INFO;
+}
+
+export async function savePaymentInfo(info: PaymentInfo): Promise<PaymentInfo> {
+  const serialized = JSON.stringify(info);
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from("site_settings").upsert(
+      {
+        key: "payment_info",
+        value: serialized,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "key" }
+    );
+    if (error) throw new Error(error.message);
+    return info;
+  }
+  writeLocal("bg_site_payment_info_v1", info);
+  return info;
+}
+
+// ============================================================================
+// LIVE CHAT / LIFE UPDATE (PERMANEN + AUTO-KOMPRESI FOTO ~200KB)
+// ============================================================================
+const CHAT_LOCAL_KEY = "bg_demo_chat_v1";
+
+async function compressChatImageToFile(
+  file: File,
+  maxDimension = 1200,
+  quality = 0.8
+): Promise<File> {
+  return new Promise<File>((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let { naturalWidth: w, naturalHeight: h } = img;
+        if (w > maxDimension || h > maxDimension) {
+          const ratio = Math.min(maxDimension / w, maxDimension / h);
+          w = Math.round(w * ratio);
+          h = Math.round(h * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error("Gagal mengompresi foto chat"));
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (!blob) {
+              reject(new Error("Gagal membuat file kompresi"));
+              return;
+            }
+            resolve(
+              new File([blob], `chat-${Date.now()}.jpg`, { type: "image/jpeg" })
+            );
+          },
+          "image/jpeg",
+          quality
+        );
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Gagal membaca file foto"));
+    };
+    img.src = objectUrl;
+  });
+}
+
+export async function getChatMessages(
+  limit = 40,
+  beforeIso?: string
+): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+  if (isSupabaseConfigured && supabase) {
+    let query = supabase
+      .from("chat_messages")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(limit + 1);
+
+    if (beforeIso) {
+      query = query.lt("created_at", beforeIso);
+    }
+
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+
+    const rows = (data ?? []) as ChatMessage[];
+    const hasMore = rows.length > limit;
+    const sliced = hasMore ? rows.slice(0, limit) : rows;
+    return {
+      messages: sliced.reverse(),
+      hasMore,
+    };
+  }
+
+  const all = readLocal<ChatMessage[]>(CHAT_LOCAL_KEY, []);
+  const filtered = beforeIso
+    ? all.filter((m) => m.created_at < beforeIso)
+    : all;
+  const start = Math.max(0, filtered.length - limit);
+  return {
+    messages: filtered.slice(start),
+    hasMore: start > 0,
+  };
+}
+
+export async function sendChatMessage(payload: {
+  sender: SessionUser;
+  content?: string;
+  imageFile?: File | null;
+}): Promise<ChatMessage> {
+  const cleanText = payload.content?.trim() || null;
+  let imageUrl: string | null = null;
+
+  if (payload.imageFile) {
+    const compressed = await compressChatImageToFile(payload.imageFile, 1200, 0.8);
+    if (isSupabaseConfigured && supabase) {
+      const filePath = `chat/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+      const { error: uploadErr } = await supabase.storage
+        .from("album-photos")
+        .upload(filePath, compressed, { cacheControl: "31536000", upsert: false });
+      if (uploadErr) throw new Error(uploadErr.message);
+      const { data: pub } = supabase.storage
+        .from("album-photos")
+        .getPublicUrl(filePath);
+      imageUrl = pub.publicUrl;
+    } else {
+      imageUrl = await compressImageToDataUrl(compressed, 1000, 0.78);
+    }
+  }
+
+  if (!cleanText && !imageUrl) {
+    throw new Error("Tulis pesan atau pilih foto terlebih dahulu.");
+  }
+
+  const isUuid =
+    typeof payload.sender.id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      payload.sender.id
+    );
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from("chat_messages")
+      .insert({
+        sender_id: isUuid ? payload.sender.id : null,
+        sender_name: payload.sender.name,
+        sender_avatar: payload.sender.avatar_url ?? null,
+        sender_accent: payload.sender.accent_color || "#6E5D4F",
+        content: cleanText,
+        image_url: imageUrl,
+      })
+      .select()
+      .single();
+    if (error) throw new Error(error.message);
+    return data as ChatMessage;
+  }
+
+  const list = readLocal<ChatMessage[]>(CHAT_LOCAL_KEY, []);
+  const created: ChatMessage = {
+    id: makeId("msg"),
+    sender_id: payload.sender.id,
+    sender_name: payload.sender.name,
+    sender_avatar: payload.sender.avatar_url ?? null,
+    sender_accent: payload.sender.accent_color || "#6E5D4F",
+    content: cleanText,
+    image_url: imageUrl,
+    created_at: new Date().toISOString(),
+  };
+  writeLocal(CHAT_LOCAL_KEY, [...list, created]);
+  return created;
+}
+
+export async function deleteChatMessage(id: string): Promise<void> {
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from("chat_messages").delete().eq("id", id);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  const list = readLocal<ChatMessage[]>(CHAT_LOCAL_KEY, []);
+  writeLocal(
+    CHAT_LOCAL_KEY,
+    list.filter((m) => m.id !== id)
+  );
+}

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { getInitials } from "@/lib/format";
+import { LiveChatSidebar } from "@/components/LiveChatSidebar";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -180,6 +181,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </nav>
       )}
+
+      {/* Live Chat Sidebar (hanya muncul untuk Member & Admin yang login, tidak di /login) */}
+      {!isLoginPage && <LiveChatSidebar />}
 
       {/* Logout Confirmation Dialog */}
       {confirmLogoutOpen && user && (

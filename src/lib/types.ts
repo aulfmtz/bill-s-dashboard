@@ -94,3 +94,14 @@ export interface AlbumEntry {
   uploaded_by_id?: string | null;
   created_at?: string;
 }
+
+export interface ChatMessage {
+  id: string;
+  sender_id?: string | null;
+  sender_name: string;
+  sender_avatar?: string | null;
+  sender_accent?: string | null;
+  content?: string | null;
+  image_url?: string | null;
+  created_at: string;
+}

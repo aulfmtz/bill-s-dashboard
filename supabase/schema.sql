@@ -209,6 +209,27 @@ create policy "Public read site_settings" on public.site_settings for select usi
 drop policy if exists "App write site_settings" on public.site_settings;
 create policy "App write site_settings" on public.site_settings for all using (true) with check (true);
 
+-- 9. Live Chat / Life Update Messages (Permanen, khusus Member & Admin)
+create table if not exists public.chat_messages (
+  id uuid primary key default gen_random_uuid(),
+  sender_id uuid references public.members(id) on delete set null,
+  sender_name text not null,
+  sender_avatar text,
+  sender_accent text default '#6E5D4F',
+  content text,
+  image_url text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_chat_messages_created_at
+  on public.chat_messages (created_at desc);
+
+alter table public.chat_messages enable row level security;
+drop policy if exists "App read chat_messages" on public.chat_messages;
+create policy "App read chat_messages" on public.chat_messages for select using (true);
+drop policy if exists "App write chat_messages" on public.chat_messages;
+create policy "App write chat_messages" on public.chat_messages for all using (true) with check (true);
+
 -- ============================================================================
 -- Storage Bucket untuk Upload Foto Album
 -- ============================================================================

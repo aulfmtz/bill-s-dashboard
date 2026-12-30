@@ -1,0 +1,598 @@
+"use client";
+
+import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Download,
+  ImagePlus,
+  Loader2,
+  Maximize2,
+  MessageCircle,
+  Minimize2,
+  Send,
+  X,
+} from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
+import {
+  deleteChatMessage,
+  getChatMessages,
+  sendChatMessage,
+} from "@/lib/data-service";
+import { getInitials } from "@/lib/format";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import { ChatMessage } from "@/lib/types";
+import { HoldToConfirmButton } from "@/components/ui/HoldToConfirmButton";
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  return new Intl.DateTimeFormat("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
+function formatDayLabel(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+
+  if (sameDay(d, now)) return "Hari Ini";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return "Kemarin";
+
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(d);
+}
+
+async function downloadChatPhoto(url: string) {
+  try {
+    const res = await fetch(url, { mode: "cors" });
+    if (!res.ok) throw new Error("fetch failed");
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = `life-update-${Date.now()}.jpg`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+  } catch {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export function LiveChatSidebar() {
+  const { user, isAdmin, isMember } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  // Composer state
+  const [text, setText] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  // Lightbox image preview
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    window.setTimeout(() => {
+      const el = listRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior });
+    }, 40);
+  }, []);
+
+  // Load initial messages when logged in
+  useEffect(() => {
+    if (!isMember) {
+      setMessages([]);
+      setOpen(false);
+      setFullscreen(false);
+      return;
+    }
+
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const res = await getChatMessages(40);
+        if (!cancelled) {
+          setMessages(res.messages);
+          setHasMore(res.hasMore);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    load();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isMember]);
+
+  // Subscribe to Supabase Realtime for live incoming & deleted messages
+  useEffect(() => {
+    if (!isMember || !isSupabaseConfigured || !supabase) return;
+
+    const channel = supabase
+      .channel("bg-life-update-chat")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "chat_messages" },
+        (payload) => {
+          const incoming = payload.new as ChatMessage;
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === incoming.id)) return prev;
+            return [...prev, incoming];
+          });
+          if (openRef.current) {
+            scrollToBottom("smooth");
+          } else if (incoming.sender_id !== user?.id) {
+            setUnreadCount((c) => c + 1);
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "DELETE", schema: "public", table: "chat_messages" },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string })?.id;
+          if (deletedId) {
+            setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase?.removeChannel(channel);
+    };
+  }, [isMember, user?.id, scrollToBottom]);
+
+  // Scroll to bottom when opening drawer
+  useEffect(() => {
+    if (open) {
+      setUnreadCount(0);
+      scrollToBottom("auto");
+    }
+  }, [open, scrollToBottom]);
+
+  // Escape closes lightbox or drawer
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (lightboxImage) setLightboxImage(null);
+        else setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, lightboxImage]);
+
+  if (!isMember || !user) return null;
+
+  const handleLoadOlder = async () => {
+    if (!messages.length || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const oldest = messages[0].created_at;
+      const res = await getChatMessages(40, oldest);
+      setMessages((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        const uniqueOlder = res.messages.filter((m) => !existingIds.has(m.id));
+        return [...uniqueOlder, ...prev];
+      });
+      setHasMore(res.hasMore);
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const handlePickPhoto = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0] ?? null;
+    if (!f) return;
+    setImageFile(f);
+    setImagePreview(URL.createObjectURL(f));
+    setSendError(null);
+    e.target.value = "";
+  };
+
+  const clearPickedPhoto = () => {
+    setImageFile(null);
+    setImagePreview(null);
+  };
+
+  const handleSend = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    if (sending) return;
+    if (!text.trim() && !imageFile) return;
+
+    setSendError(null);
+    setSending(true);
+    try {
+      const created = await sendChatMessage({
+        sender: user,
+        content: text,
+        imageFile,
+      });
+      setMessages((prev) =>
+        prev.some((m) => m.id === created.id) ? prev : [...prev, created]
+      );
+      setText("");
+      clearPickedPhoto();
+      scrollToBottom("smooth");
+    } catch (err) {
+      setSendError(
+        err instanceof Error ? err.message : "Gagal mengirim pesan."
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    await deleteChatMessage(id);
+    setMessages((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  return (
+    <>
+      {/* Floating Trigger Button (only for logged-in Members & Admin) */}
+      {!open && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label="Buka Life Update Live Chat"
+          className="fixed bottom-20 right-4 z-40 inline-flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-3 text-xs font-medium text-[#F6F5F2] shadow-lg transition-transform duration-150 hover:scale-[1.03] active:scale-[0.98] md:bottom-6 md:right-6 cursor-pointer"
+        >
+          <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
+          <span>Life Update</span>
+          {unreadCount > 0 && (
+            <span className="ml-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#B69121] px-1.5 text-[10px] font-semibold text-white tabular-nums">
+              {unreadCount}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Backdrop when sidebar open (non-fullscreen) */}
+      {open && !fullscreen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setOpen(false)}
+          className="fixed inset-0 z-40 bg-[#231E1B]/25 transition-opacity"
+        />
+      )}
+
+      {/* Sidebar / Fullscreen Chat Drawer */}
+      {open && (
+        <aside
+          aria-label="Life Update Live Chat"
+          className={`fixed z-50 flex flex-col bg-[var(--canvas)] shadow-2xl transition-all duration-200 ${
+            fullscreen
+              ? "inset-0 h-screen w-screen"
+              : "inset-y-0 right-0 h-screen w-full sm:w-[430px] border-l border-[var(--border)]"
+          }`}
+        >
+          {/* Chat Header */}
+          <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface)] px-5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="font-serif-display text-2xl leading-none text-[var(--ink)]">
+                  Life Update
+                </h2>
+                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-[#1D5C36] bg-[#EBF4EE] rounded-full px-2 py-0.5">
+                  Live
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)] truncate">
+                Ruang cerita &amp; foto khusus Billionaire Girls
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFullscreen((f) => !f)}
+                aria-label={fullscreen ? "Kecilkan ke sidebar" : "Perbesar layar penuh"}
+                title={fullscreen ? "Mode Sidebar" : "Mode Fullscreen"}
+                className="rounded-full p-2 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)] cursor-pointer"
+              >
+                {fullscreen ? (
+                  <Minimize2 className="h-4 w-4" strokeWidth={1.75} />
+                ) : (
+                  <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Tutup chat"
+                className="rounded-full p-2 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)] cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
+
+          {/* Messages Feed */}
+          <div
+            ref={listRef}
+            className="flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+          >
+            <div className={`mx-auto space-y-4 ${fullscreen ? "max-w-3xl" : ""}`}>
+              {hasMore && (
+                <div className="flex justify-center pb-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadOlder}
+                    disabled={loadingOlder}
+                    className="luxe-btn-ghost py-1.5 px-4 text-xs"
+                  >
+                    {loadingOlder ? "Memuat..." : "Muat pesan sebelumnya"}
+                  </button>
+                </div>
+              )}
+
+              {loading ? (
+                <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)] gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Memuat percakapan...</span>
+                </div>
+              ) : messages.length === 0 ? (
+                <div className="py-16 text-center space-y-2">
+                  <p className="font-serif-display text-2xl text-[var(--ink)]">
+                    Belum ada life update
+                  </p>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    Jadilah yang pertama berbagi cerita atau foto hari ini!
+                  </p>
+                </div>
+              ) : (
+                messages.map((msg, idx) => {
+                  const isMine =
+                    msg.sender_id === user.id ||
+                    (!msg.sender_id && msg.sender_name === user.name);
+                  const canDelete = isMine || isAdmin;
+                  const dayLabel = formatDayLabel(msg.created_at);
+                  const prevDayLabel =
+                    idx > 0 ? formatDayLabel(messages[idx - 1].created_at) : null;
+                  const showDayDivider = dayLabel !== prevDayLabel;
+
+                  return (
+                    <div key={msg.id} className="space-y-3">
+                      {showDayDivider && (
+                        <div className="flex justify-center py-1">
+                          <span className="rounded-full bg-[var(--surface-elevated)] px-3 py-0.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                            {dayLabel}
+                          </span>
+                        </div>
+                      )}
+
+                      <div
+                        className={`flex items-end gap-2.5 ${
+                          isMine ? "justify-end" : "justify-start"
+                        }`}
+                      >
+                        {!isMine && (
+                          <div className="shrink-0 mb-1">
+                            {msg.sender_avatar ? (
+                              <img
+                                src={msg.sender_avatar}
+                                alt={msg.sender_name}
+                                className="h-8 w-8 rounded-full object-cover"
+                              />
+                            ) : (
+                              <span
+                                className="flex h-8 w-8 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+                                style={{
+                                  backgroundColor: msg.sender_accent || "#6E5D4F",
+                                }}
+                              >
+                                {getInitials(msg.sender_name)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div
+                          className={`group max-w-[80%] sm:max-w-[75%] space-y-1 ${
+                            isMine ? "items-end text-right" : "items-start text-left"
+                          }`}
+                        >
+                          {!isMine && (
+                            <p className="px-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                              {msg.sender_name}
+                            </p>
+                          )}
+
+                          <div
+                            className={`inline-block rounded-[10px] px-3.5 py-2.5 text-left text-sm leading-relaxed ${
+                              isMine
+                                ? "bg-[var(--ink)] text-[#F6F5F2]"
+                                : "bg-[var(--surface)] text-[var(--ink)]"
+                            }`}
+                          >
+                            {msg.image_url && (
+                              <button
+                                type="button"
+                                onClick={() => setLightboxImage(msg.image_url!)}
+                                className={`block overflow-hidden rounded-[6px] cursor-pointer ${
+                                  msg.content ? "mb-2" : ""
+                                }`}
+                              >
+                                <img
+                                  src={msg.image_url}
+                                  alt={`Foto dari ${msg.sender_name}`}
+                                  loading="lazy"
+                                  className="max-h-72 w-auto max-w-full object-cover"
+                                />
+                              </button>
+                            )}
+                            {msg.content && (
+                              <p className="whitespace-pre-wrap break-words">
+                                {msg.content}
+                              </p>
+                            )}
+                          </div>
+
+                          <div
+                            className={`flex items-center gap-2 px-1 text-[10px] text-[var(--ink-muted)] tabular-nums ${
+                              isMine ? "justify-end" : "justify-start"
+                            }`}
+                          >
+                            <span>{formatTime(msg.created_at)}</span>
+                            {canDelete && (
+                              <HoldToConfirmButton
+                                onConfirm={() => handleDelete(msg.id)}
+                                label="Hapus"
+                                confirmTitle="Hapus pesan ini?"
+                                confirmDescription="Pesan dan foto di dalamnya akan dihapus permanen untuk semua member. Tahan tombol merah di bawah untuk mengonfirmasi."
+                                className="border-none px-1.5 py-0.5 text-[10px] opacity-60 hover:opacity-100"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Composer Footer */}
+          <form
+            onSubmit={handleSend}
+            className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:px-6"
+          >
+            <div className={`mx-auto space-y-2.5 ${fullscreen ? "max-w-3xl" : ""}`}>
+              {imagePreview && (
+                <div className="relative inline-block">
+                  <img
+                    src={imagePreview}
+                    alt="Pratinjau foto chat"
+                    className="h-20 w-20 rounded-[6px] object-cover border border-[var(--border)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearPickedPhoto}
+                    aria-label="Hapus lampiran foto"
+                    className="absolute -right-2 -top-2 rounded-full bg-[var(--ink)] p-1 text-white cursor-pointer"
+                  >
+                    <X className="h-3 w-3" strokeWidth={2} />
+                  </button>
+                </div>
+              )}
+
+              {sendError && (
+                <p className="text-xs font-medium text-[#8F2D2D]">{sendError}</p>
+              )}
+
+              <div className="flex items-end gap-2">
+                <label
+                  title="Kirim foto (otomatis dikompresi halus)"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--canvas)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  <ImagePlus className="h-4 w-4" strokeWidth={1.75} />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePickPhoto}
+                    className="hidden"
+                  />
+                </label>
+
+                <textarea
+                  rows={1}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Tulis life update hari ini..."
+                  className="luxe-input min-h-[40px] max-h-28 resize-none py-2"
+                />
+
+                <button
+                  type="submit"
+                  disabled={sending || (!text.trim() && !imageFile)}
+                  aria-label="Kirim pesan"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--ink)] text-[#F6F5F2] transition-opacity disabled:opacity-40 cursor-pointer"
+                >
+                  {sending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" strokeWidth={1.75} />
+                  )}
+                </button>
+              </div>
+            </div>
+          </form>
+        </aside>
+      )}
+
+      {/* Full-Size Photo Preview Lightbox */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1B1816]/85 p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="relative max-w-4xl max-h-[90vh] flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={lightboxImage}
+              alt="Foto penuh life update"
+              className="max-h-[78vh] w-auto rounded-[4px] object-contain"
+            />
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => downloadChatPhoto(lightboxImage)}
+                className="luxe-btn-primary text-xs py-2 px-4"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Download Foto</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="rounded-full bg-white/15 px-4 py-2 text-xs font-medium text-white hover:bg-white/25 cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
