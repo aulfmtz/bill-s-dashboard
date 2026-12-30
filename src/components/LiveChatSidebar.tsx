@@ -4,6 +4,8 @@ import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useRef, 
 import {
   Bell,
   BellOff,
+  Check,
+  CheckCheck,
   Download,
   ImagePlus,
   Loader2,
@@ -18,11 +20,13 @@ import { useAuth } from "@/context/AuthContext";
 import {
   deleteChatMessage,
   getChatMessages,
+  getChatReads,
+  markChatRead,
   sendChatMessage,
 } from "@/lib/data-service";
 import { getInitials } from "@/lib/format";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
-import { ChatMessage } from "@/lib/types";
+import { ChatMessage, ChatReadReceipt } from "@/lib/types";
 import { HoldToConfirmButton } from "@/components/ui/HoldToConfirmButton";
 
 function formatTime(iso: string): string {
@@ -87,6 +91,8 @@ export function LiveChatSidebar() {
   const [open, setOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [readReceipts, setReadReceipts] = useState<ChatReadReceipt[]>([]);
+  const [expandedReadMsgId, setExpandedReadMsgId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -135,10 +141,26 @@ export function LiveChatSidebar() {
     }, 40);
   }, []);
 
+  const syncReadReceipt = useCallback(async () => {
+    if (!user) return;
+    const saved = await markChatRead(user);
+    if (saved) {
+      setReadReceipts((prev) => {
+        const exists = prev.some((r) => r.member_id === saved.member_id);
+        return exists
+          ? prev.map((r) => (r.member_id === saved.member_id ? saved : r))
+          : [...prev, saved];
+      });
+    }
+  }, [user]);
+
   const fetchLatestMessages = useCallback(
     async (scrollAfter = false) => {
       try {
-        const res = await getChatMessages(40);
+        const [res, reads] = await Promise.all([
+          getChatMessages(40),
+          getChatReads(),
+        ]);
         setMessages((prev) => {
           // Pertahankan pesan lama yang sudah di-load jika ada, lalu gabungkan terbaru
           const map = new Map<string, ChatMessage>();
@@ -148,6 +170,7 @@ export function LiveChatSidebar() {
             a.created_at.localeCompare(b.created_at)
           );
         });
+        setReadReceipts(reads);
         setHasMore((prev) => prev || res.hasMore);
         if (scrollAfter) scrollToBottom("smooth");
       } catch {
@@ -161,19 +184,25 @@ export function LiveChatSidebar() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      const res = await getChatMessages(40);
+      const [res, reads] = await Promise.all([
+        getChatMessages(40),
+        getChatReads(),
+      ]);
       setMessages(res.messages);
+      setReadReceipts(reads);
       setHasMore(res.hasMore);
+      if (openRef.current) syncReadReceipt();
       scrollToBottom("smooth");
     } finally {
       setRefreshing(false);
     }
   };
 
-  // Load initial messages when logged in
+  // Load initial messages & read receipts when logged in
   useEffect(() => {
     if (!isMember) {
       setMessages([]);
+      setReadReceipts([]);
       setOpen(false);
       setFullscreen(false);
       return;
@@ -183,9 +212,13 @@ export function LiveChatSidebar() {
     const load = async () => {
       setLoading(true);
       try {
-        const res = await getChatMessages(40);
+        const [res, reads] = await Promise.all([
+          getChatMessages(40),
+          getChatReads(),
+        ]);
         if (!cancelled) {
           setMessages(res.messages);
+          setReadReceipts(reads);
           setHasMore(res.hasMore);
         }
       } finally {
@@ -194,10 +227,11 @@ export function LiveChatSidebar() {
     };
     load();
 
-    // Otomatis sinkronkan ulang pesan saat kembali membuka aplikasi / tab dari background
+    // Otomatis sinkronkan ulang pesan & read receipts saat kembali membuka aplikasi/tab
     const onResume = () => {
       if (document.visibilityState === "visible") {
         fetchLatestMessages(openRef.current);
+        if (openRef.current) syncReadReceipt();
       }
     };
     document.addEventListener("visibilitychange", onResume);
@@ -208,7 +242,7 @@ export function LiveChatSidebar() {
       document.removeEventListener("visibilitychange", onResume);
       window.removeEventListener("focus", onResume);
     };
-  }, [isMember, fetchLatestMessages]);
+  }, [isMember, fetchLatestMessages, syncReadReceipt]);
 
   // Subscribe to Supabase Realtime for live incoming/deleted messages & typing indicator
   useEffect(() => {
@@ -237,6 +271,7 @@ export function LiveChatSidebar() {
           }
           if (openRef.current) {
             scrollToBottom("smooth");
+            syncReadReceipt();
           } else if (incoming.sender_id !== user?.id) {
             setUnreadCount((c) => c + 1);
             const preview = incoming.content?.trim()
@@ -261,6 +296,20 @@ export function LiveChatSidebar() {
           if (deletedId) {
             setMessages((prev) => prev.filter((m) => m.id !== deletedId));
           }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "chat_reads" },
+        (payload) => {
+          const row = payload.new as ChatReadReceipt | undefined;
+          if (!row?.member_id) return;
+          setReadReceipts((prev) => {
+            const exists = prev.some((r) => r.member_id === row.member_id);
+            return exists
+              ? prev.map((r) => (r.member_id === row.member_id ? row : r))
+              : [...prev, row];
+          });
         }
       )
       .on("broadcast", { event: "typing" }, ({ payload }) => {
@@ -478,14 +527,15 @@ export function LiveChatSidebar() {
     };
   }, [open]);
 
-  // Scroll to bottom & resync when opening drawer
+  // Scroll to bottom, resync & mark messages read when opening drawer
   useEffect(() => {
     if (open) {
       setUnreadCount(0);
       setIncomingToast(null);
       fetchLatestMessages(true);
+      syncReadReceipt();
     }
-  }, [open, fetchLatestMessages]);
+  }, [open, fetchLatestMessages, syncReadReceipt]);
 
   // Escape closes lightbox or drawer
   useEffect(() => {
@@ -805,6 +855,17 @@ export function LiveChatSidebar() {
                   const prevDayLabel =
                     idx > 0 ? formatDayLabel(messages[idx - 1].created_at) : null;
                   const showDayDivider = dayLabel !== prevDayLabel;
+                  const isLastMessage = idx === messages.length - 1;
+
+                  // Daftar member lain yang sudah membaca pesan ini (last_read_at >= created_at)
+                  const readersForMsg = readReceipts.filter(
+                    (r) =>
+                      r.member_id !== msg.sender_id &&
+                      r.member_id !== user.id &&
+                      new Date(r.last_read_at).getTime() >=
+                        new Date(msg.created_at).getTime() - 2000
+                  );
+                  const isExpandedRead = expandedReadMsgId === msg.id;
 
                   return (
                     <div key={msg.id} className="space-y-3">
@@ -884,11 +945,71 @@ export function LiveChatSidebar() {
                           </div>
 
                           <div
-                            className={`flex items-center gap-2 px-1 text-[10px] text-[var(--ink-muted)] tabular-nums ${
+                            className={`flex flex-wrap items-center gap-2 px-1 text-[10px] text-[var(--ink-muted)] tabular-nums ${
                               isMine ? "justify-end" : "justify-start"
                             }`}
                           >
                             <span>{formatTime(msg.created_at)}</span>
+
+                            {/* Read receipt indicator (tap to see full list of readers) */}
+                            {(isMine || isLastMessage) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedReadMsgId((curr) =>
+                                    curr === msg.id ? null : msg.id
+                                  )
+                                }
+                                title={
+                                  readersForMsg.length > 0
+                                    ? `Dibaca oleh ${readersForMsg
+                                        .map((r) => r.member_name)
+                                        .join(", ")}`
+                                    : "Belum dibaca member lain"
+                                }
+                                className="inline-flex items-center gap-1 text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                              >
+                                {readersForMsg.length > 0 ? (
+                                  <>
+                                    <CheckCheck
+                                      className="h-3 w-3 text-[#1D5C36]"
+                                      strokeWidth={2}
+                                    />
+                                    <span className="flex -space-x-1">
+                                      {readersForMsg.slice(0, 4).map((r) =>
+                                        r.member_avatar ? (
+                                          <img
+                                            key={r.member_id}
+                                            src={r.member_avatar}
+                                            alt={r.member_name}
+                                            className="h-3.5 w-3.5 rounded-full object-cover ring-1 ring-[var(--canvas)]"
+                                          />
+                                        ) : (
+                                          <span
+                                            key={r.member_id}
+                                            className="flex h-3.5 w-3.5 items-center justify-center rounded-full text-[7px] font-bold text-white ring-1 ring-[var(--canvas)]"
+                                            style={{
+                                              backgroundColor:
+                                                r.member_accent || "#6E5D4F",
+                                            }}
+                                          >
+                                            {getInitials(r.member_name)}
+                                          </span>
+                                        )
+                                      )}
+                                    </span>
+                                    <span>
+                                      {isLastMessage
+                                        ? `Dibaca ${readersForMsg.length}`
+                                        : readersForMsg.length}
+                                    </span>
+                                  </>
+                                ) : isMine ? (
+                                  <Check className="h-3 w-3 opacity-60" strokeWidth={2} />
+                                ) : null}
+                              </button>
+                            )}
+
                             {canDelete && (
                               <HoldToConfirmButton
                                 onConfirm={() => handleDelete(msg.id)}
@@ -899,6 +1020,21 @@ export function LiveChatSidebar() {
                               />
                             )}
                           </div>
+
+                          {/* Expanded reader names when tapped */}
+                          {isExpandedRead && (
+                            <p
+                              className={`px-1 text-[10px] text-[var(--ink-muted)] ${
+                                isMine ? "text-right" : "text-left"
+                              }`}
+                            >
+                              {readersForMsg.length > 0
+                                ? `Dibaca oleh ${readersForMsg
+                                    .map((r) => r.member_name)
+                                    .join(", ")}`
+                                : "Belum dibaca oleh member lain"}
+                            </p>
+                          )}
                         </div>
                       </div>
                     </div>
