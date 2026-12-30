@@ -111,11 +111,18 @@ export default function AlbumDetailPage() {
   const [editCoverPreview, setEditCoverPreview] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Full-screen Lightbox for single photo/video + swipe/slide navigation
+  // Full-screen Lightbox for single photo/video + 60fps GPU swipe track (zero re-render on touchmove)
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [downloading, setDownloading] = useState(false);
-  const [swipeOffset, setSwipeOffset] = useState(0);
-  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const slideTrackRef = useRef<HTMLDivElement | null>(null);
+  const swipeStateRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    lastDx: number;
+    lockedAxis: "x" | "y" | null;
+    active: boolean;
+  } | null>(null);
   const lastLightboxWheelRef = useRef<number>(0);
 
   const loadAlbum = useCallback(async () => {
@@ -202,30 +209,45 @@ export default function AlbumDetailPage() {
         const dy = e.touches[0].clientY - e.touches[1].clientY;
         pinchStartDistRef.current = Math.hypot(dx, dy);
         pinchTriggeredRef.current = false;
+        el.style.transition = "none";
+        el.style.willChange = "transform";
       }
     };
 
     const onTouchMove = (e: globalThis.TouchEvent) => {
-      if (e.touches.length === 2) {
-        e.preventDefault(); // Cegah browser zoom seluruh halaman
-        if (pinchStartDistRef.current !== null && !pinchTriggeredRef.current) {
-          const dx = e.touches[0].clientX - e.touches[1].clientX;
-          const dy = e.touches[0].clientY - e.touches[1].clientY;
-          const currentDist = Math.hypot(dx, dy);
-          const ratio = currentDist / pinchStartDistRef.current;
+      if (e.touches.length === 2 && pinchStartDistRef.current !== null) {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const currentDist = Math.hypot(dx, dy);
+        const ratio = currentDist / pinchStartDistRef.current;
 
-          if (ratio > 1.2) {
+        // Live 60fps GPU scale feedback directly on DOM (zero React re-render)
+        const clampedScale = Math.max(0.84, Math.min(1.18, ratio));
+        el.style.transform = `scale(${clampedScale})`;
+
+        if (!pinchTriggeredRef.current) {
+          if (ratio > 1.16) {
+            pinchTriggeredRef.current = true;
+            el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)";
+            el.style.transform = "scale(1)";
             zoomIn();
+          } else if (ratio < 0.86) {
             pinchTriggeredRef.current = true;
-          } else if (ratio < 0.82) {
+            el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)";
+            el.style.transform = "scale(1)";
             zoomOut();
-            pinchTriggeredRef.current = true;
           }
         }
       }
     };
 
     const onTouchEnd = () => {
+      if (pinchStartDistRef.current !== null) {
+        el.style.transition = "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)";
+        el.style.transform = "scale(1)";
+        el.style.willChange = "auto";
+      }
       pinchStartDistRef.current = null;
       pinchTriggeredRef.current = false;
     };
@@ -728,10 +750,10 @@ export default function AlbumDetailPage() {
         </div>
       </div>
 
-      {/* iPhone Photos Gallery Grid (Non-passive Pinch-to-Zoom + Trackpad Pinch + Cmd+/-) */}
+      {/* iPhone Photos Gallery Grid (GPU 60fps Pinch-to-Zoom + Trackpad Pinch + Cmd+/-) */}
       <section
         ref={galleryRef}
-        className={`grid ${gridGapClass} transition-all duration-200 touch-pan-y`}
+        className={`grid ${gridGapClass} touch-pan-y origin-top`}
         style={{
           gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
         }}
@@ -851,58 +873,136 @@ export default function AlbumDetailPage() {
             </button>
           </div>
 
-          {/* Media Stage — Swipe / Slide Left & Right (Touch + Mouse + Trackpad) */}
+          {/* Media Stage — 60fps 3-Slide GPU Swipe Track (Zero React re-render while swiping) */}
           <div
-            className="relative flex flex-1 items-center justify-center px-4 overflow-hidden select-none touch-pan-y"
+            className="relative flex flex-1 items-center justify-center overflow-hidden select-none touch-pan-y"
             onClick={(e) => e.stopPropagation()}
             onTouchStart={(e) => {
-              if (e.touches.length === 1) {
-                swipeStartRef.current = {
-                  x: e.touches[0].clientX,
-                  y: e.touches[0].clientY,
-                };
-                setSwipeOffset(0);
-              }
+              if (e.touches.length !== 1 || photos.length <= 1) return;
+              const track = slideTrackRef.current;
+              if (track) track.style.transition = "none";
+              swipeStateRef.current = {
+                startX: e.touches[0].clientX,
+                startY: e.touches[0].clientY,
+                startTime: performance.now(),
+                lastDx: 0,
+                lockedAxis: null,
+                active: true,
+              };
             }}
             onTouchMove={(e) => {
-              if (!swipeStartRef.current || e.touches.length !== 1) return;
-              const dx = e.touches[0].clientX - swipeStartRef.current.x;
-              const dy = e.touches[0].clientY - swipeStartRef.current.y;
-              if (Math.abs(dx) > Math.abs(dy)) {
-                setSwipeOffset(dx);
+              const st = swipeStateRef.current;
+              const track = slideTrackRef.current;
+              if (!st || !st.active || !track || e.touches.length !== 1) return;
+              const dx = e.touches[0].clientX - st.startX;
+              const dy = e.touches[0].clientY - st.startY;
+              if (!st.lockedAxis) {
+                if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+                  st.lockedAxis = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
+                }
+              }
+              if (st.lockedAxis === "x") {
+                st.lastDx = dx;
+                track.style.transform = `translate3d(calc(-33.3333% + ${dx}px), 0, 0)`;
               }
             }}
             onTouchEnd={() => {
-              if (swipeOffset < -48) {
-                goNextLightbox();
-              } else if (swipeOffset > 48) {
-                goPrevLightbox();
+              const st = swipeStateRef.current;
+              const track = slideTrackRef.current;
+              swipeStateRef.current = null;
+              if (!st || !track) return;
+
+              const elapsed = Math.max(1, performance.now() - st.startTime);
+              const velocity = st.lastDx / elapsed; // px/ms
+              const goNext = st.lastDx < -50 || velocity < -0.35;
+              const goPrev = st.lastDx > 50 || velocity > 0.35;
+
+              track.style.transition =
+                "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+
+              if (goNext) {
+                track.style.transform = "translate3d(-66.6667%, 0, 0)";
+                window.setTimeout(() => {
+                  if (slideTrackRef.current) {
+                    slideTrackRef.current.style.transition = "none";
+                    slideTrackRef.current.style.transform =
+                      "translate3d(-33.3333%, 0, 0)";
+                  }
+                  goNextLightbox();
+                }, 220);
+              } else if (goPrev) {
+                track.style.transform = "translate3d(0%, 0, 0)";
+                window.setTimeout(() => {
+                  if (slideTrackRef.current) {
+                    slideTrackRef.current.style.transition = "none";
+                    slideTrackRef.current.style.transform =
+                      "translate3d(-33.3333%, 0, 0)";
+                  }
+                  goPrevLightbox();
+                }, 220);
+              } else {
+                track.style.transform = "translate3d(-33.3333%, 0, 0)";
               }
-              swipeStartRef.current = null;
-              setSwipeOffset(0);
             }}
             onMouseDown={(e) => {
-              swipeStartRef.current = { x: e.clientX, y: e.clientY };
-              setSwipeOffset(0);
+              if (photos.length <= 1) return;
+              const track = slideTrackRef.current;
+              if (track) track.style.transition = "none";
+              swipeStateRef.current = {
+                startX: e.clientX,
+                startY: e.clientY,
+                startTime: performance.now(),
+                lastDx: 0,
+                lockedAxis: "x",
+                active: true,
+              };
             }}
             onMouseMove={(e) => {
-              if (!swipeStartRef.current) return;
-              const dx = e.clientX - swipeStartRef.current.x;
-              setSwipeOffset(dx);
+              const st = swipeStateRef.current;
+              const track = slideTrackRef.current;
+              if (!st || !st.active || !track) return;
+              const dx = e.clientX - st.startX;
+              st.lastDx = dx;
+              track.style.transform = `translate3d(calc(-33.3333% + ${dx}px), 0, 0)`;
             }}
             onMouseUp={() => {
-              if (swipeOffset < -55) {
-                goNextLightbox();
-              } else if (swipeOffset > 55) {
-                goPrevLightbox();
+              const st = swipeStateRef.current;
+              const track = slideTrackRef.current;
+              swipeStateRef.current = null;
+              if (!st || !track) return;
+              track.style.transition =
+                "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)";
+              if (st.lastDx < -55) {
+                track.style.transform = "translate3d(-66.6667%, 0, 0)";
+                window.setTimeout(() => {
+                  if (slideTrackRef.current) {
+                    slideTrackRef.current.style.transition = "none";
+                    slideTrackRef.current.style.transform =
+                      "translate3d(-33.3333%, 0, 0)";
+                  }
+                  goNextLightbox();
+                }, 200);
+              } else if (st.lastDx > 55) {
+                track.style.transform = "translate3d(0%, 0, 0)";
+                window.setTimeout(() => {
+                  if (slideTrackRef.current) {
+                    slideTrackRef.current.style.transition = "none";
+                    slideTrackRef.current.style.transform =
+                      "translate3d(-33.3333%, 0, 0)";
+                  }
+                  goPrevLightbox();
+                }, 200);
+              } else {
+                track.style.transform = "translate3d(-33.3333%, 0, 0)";
               }
-              swipeStartRef.current = null;
-              setSwipeOffset(0);
             }}
             onMouseLeave={() => {
-              if (swipeStartRef.current) {
-                swipeStartRef.current = null;
-                setSwipeOffset(0);
+              if (swipeStateRef.current && slideTrackRef.current) {
+                swipeStateRef.current = null;
+                slideTrackRef.current.style.transition =
+                  "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+                slideTrackRef.current.style.transform =
+                  "translate3d(-33.3333%, 0, 0)";
               }
             }}
             onWheel={(e) => {
@@ -916,33 +1016,71 @@ export default function AlbumDetailPage() {
               }
             }}
           >
-            <div
-              className="flex items-center justify-center max-h-[75vh] max-w-full"
-              style={{
-                transform: `translateX(${swipeOffset}px)`,
-                transition:
-                  swipeOffset === 0
-                    ? "transform 180ms cubic-bezier(0.23, 1, 0.32, 1)"
-                    : "none",
-              }}
-            >
-              {isVideoUrl(activeLightboxUrl) ? (
-                <video
-                  src={activeLightboxUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="max-h-[75vh] max-w-full rounded-[4px]"
-                />
-              ) : (
-                <img
-                  src={activeLightboxUrl}
-                  alt={`${album.title} ${lightboxIdx + 1}`}
-                  draggable={false}
-                  className="max-h-[75vh] max-w-full object-contain pointer-events-none"
-                />
-              )}
-            </div>
+            {(() => {
+              const prevUrl =
+                photos[(lightboxIdx - 1 + photos.length) % photos.length];
+              const nextUrl = photos[(lightboxIdx + 1) % photos.length];
+
+              const renderSlide = (url: string, isCurrent: boolean, key: string) => (
+                <div
+                  key={key}
+                  className="flex h-full w-1/3 shrink-0 items-center justify-center px-4"
+                >
+                  {isVideoUrl(url) ? (
+                    <video
+                      src={url}
+                      controls={isCurrent}
+                      autoPlay={isCurrent}
+                      muted={!isCurrent}
+                      playsInline
+                      className="max-h-[75vh] max-w-full rounded-[4px]"
+                    />
+                  ) : (
+                    <img
+                      src={url}
+                      alt={album.title}
+                      draggable={false}
+                      className="max-h-[75vh] max-w-full object-contain pointer-events-none"
+                    />
+                  )}
+                </div>
+              );
+
+              if (photos.length <= 1) {
+                return (
+                  <div className="flex h-full w-full items-center justify-center px-4">
+                    {isVideoUrl(activeLightboxUrl) ? (
+                      <video
+                        src={activeLightboxUrl}
+                        controls
+                        autoPlay
+                        playsInline
+                        className="max-h-[75vh] max-w-full rounded-[4px]"
+                      />
+                    ) : (
+                      <img
+                        src={activeLightboxUrl}
+                        alt={album.title}
+                        draggable={false}
+                        className="max-h-[75vh] max-w-full object-contain"
+                      />
+                    )}
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  ref={slideTrackRef}
+                  className="flex h-full w-[300%] shrink-0 items-center will-change-transform"
+                  style={{ transform: "translate3d(-33.3333%, 0, 0)" }}
+                >
+                  {renderSlide(prevUrl, false, `prev-${lightboxIdx}`)}
+                  {renderSlide(activeLightboxUrl, true, `curr-${lightboxIdx}`)}
+                  {renderSlide(nextUrl, false, `next-${lightboxIdx}`)}
+                </div>
+              );
+            })()}
 
             {photos.length > 1 && (
               <>
